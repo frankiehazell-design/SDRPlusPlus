@@ -1,0 +1,287 @@
+#include <imgui.h>
+#include <config.h>
+#include <core.h>
+#include <gui/gui.h>
+#include <gui/style.h>
+#include <gui/tuner.h>
+#include <signal_path/signal_path.h>
+#include <module.h>
+#include <dsp/sink/handler_sink.h>
+#include <utils/flog.h>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include "tetra/phy.h"
+#include "tetra/receiver.h"
+
+#define CONCAT(a, b) ((std::string(a) + b).c_str())
+
+SDRPP_MOD_INFO{
+    /* Name:            */ "tetra_decoder",
+    /* Description:     */ "TETRA cell broadcast decoder (network and cell information only)",
+    /* Author:          */ "frankiehazell-design",
+    /* Version:         */ 0, 1, 0,
+    /* Max instances    */ -1
+};
+
+ConfigManager config;
+
+#define TETRA_BW      25000.0
+#define TETRA_MIN_BW  20000.0
+#define TETRA_MAX_BW  30000.0
+
+class TETRADecoderModule : public ModuleManager::Instance {
+public:
+    TETRADecoderModule(std::string name) {
+        this->name = name;
+
+        config.acquire();
+        if (!config.conf.contains(name)) { config.conf[name] = json({}); }
+        if (config.conf[name].contains("showWindow")) { showWindow = config.conf[name]["showWindow"]; }
+        config.release();
+
+        fftRedrawHandler.ctx = this;
+        fftRedrawHandler.handler = fftRedraw;
+        gui::waterfall.onFFTRedraw.bindHandler(&fftRedrawHandler);
+
+        gui::menu.registerEntry(name, menuHandler, this, this);
+
+        // SDR++ calls disable() afterwards if this instance is switched off in its config
+        enable();
+    }
+
+    ~TETRADecoderModule() {
+        gui::menu.removeEntry(name);
+        gui::waterfall.onFFTRedraw.unbindHandler(&fftRedrawHandler);
+        if (enabled) { stopDSP(); }
+    }
+
+    void postInit() {}
+
+    void enable() {
+        if (enabled) { return; }
+        double bw = gui::waterfall.getBandwidth();
+        vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, std::clamp<double>(0, -bw / 2.0, bw / 2.0),
+                                            TETRA_BW, tetra::SAMPLE_RATE, TETRA_MIN_BW, TETRA_MAX_BW, false);
+        vfo->setSnapInterval(6250);
+        resetRequested = true;
+        sink.init(vfo->output, dataHandler, this);
+        sink.start();
+        enabled = true;
+    }
+
+    void disable() {
+        if (!enabled) { return; }
+        stopDSP();
+        enabled = false;
+    }
+
+    bool isEnabled() { return enabled; }
+
+private:
+    void stopDSP() {
+        sink.stop();
+        sigpath::vfoManager.deleteVFO(vfo);
+        vfo = NULL;
+    }
+
+    static void dataHandler(dsp::complex_t* data, int count, void* ctx) {
+        TETRADecoderModule* _this = (TETRADecoderModule*)ctx;
+        if (_this->resetRequested.exchange(false)) {
+            _this->demod.reset();
+            _this->receiver.reset();
+        }
+        _this->soft.clear();
+        _this->demod.process((const std::complex<float>*)data, count, _this->soft);
+        _this->receiver.push(_this->soft.data(), (int)_this->soft.size());
+    }
+
+    // Start afresh when the VFO moves to another channel
+    void checkRetune() {
+        if (!vfo) { return; }
+        double f = gui::waterfall.getCenterFrequency() + vfo->getOffset();
+        if (std::abs(f - lastFreq) > 3000.0) {
+            lastFreq = f;
+            resetRequested = true;
+        }
+    }
+
+    static std::string ageText(std::chrono::system_clock::time_point t) {
+        auto s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now() - t).count();
+        if (s < 2) { return "now"; }
+        if (s < 120) { return std::to_string(s) + " s ago"; }
+        return std::to_string(s / 60) + " min ago";
+    }
+
+    static void menuHandler(void* ctx) {
+        TETRADecoderModule* _this = (TETRADecoderModule*)ctx;
+        float menuWidth = ImGui::GetContentRegionAvail().x;
+
+        if (!_this->enabled) { style::beginDisabled(); }
+        _this->checkRetune();
+
+        bool locked = _this->receiver.locked;
+        ImGui::TextUnformatted("Status:");
+        ImGui::SameLine();
+        if (locked) { ImGui::TextColored(ImVec4(0.2f, 1.0f, 0.2f, 1.0f), "Synchronised"); }
+        else { ImGui::TextUnformatted("Searching for a TETRA downlink..."); }
+
+        float pe = _this->demod.phaseErrorDeg;
+        const char* q = pe < 12.0f ? "good" : pe < 18.0f ? "fair" : pe < 23.0f ? "weak" : "no signal";
+        ImGui::Text("Signal: %s (%.0f deg phase error)", q, pe);
+        ImGui::Text("Carrier offset: %+.0f Hz", (float)_this->demod.freqOffsetHz);
+
+        tetra::CellInfo c = _this->receiver.snapshot();
+        if (c.haveSync) {
+            std::string country = tetra::countryForMcc(c.mcc);
+            ImGui::Text("Network: MCC %d / MNC %d%s%s", c.mcc, c.mnc, country.empty() ? "" : " - ", country.c_str());
+        }
+
+        if (ImGui::Checkbox(CONCAT("Show cell details##tetra_show_", _this->name), &_this->showWindow)) {
+            config.acquire();
+            config.conf[_this->name]["showWindow"] = _this->showWindow;
+            config.release(true);
+        }
+        if (ImGui::Button(CONCAT("Reset##tetra_reset_", _this->name), ImVec2(menuWidth, 0))) {
+            _this->resetRequested = true;
+        }
+        ImGui::TextDisabled("Broadcast cell information only:");
+        ImGui::TextDisabled("no identities, messages, voice or decryption.");
+
+        if (!_this->enabled) { style::endDisabled(); }
+    }
+
+    static void fftRedraw(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
+        TETRADecoderModule* _this = (TETRADecoderModule*)ctx;
+        if (_this->enabled && _this->showWindow) { _this->drawCellWindow(); }
+    }
+
+    static void row(const char* label, const std::string& value) {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::TextDisabled("%s", label);
+        ImGui::TableSetColumnIndex(1);
+        ImGui::TextWrapped("%s", value.c_str());
+    }
+
+    static std::string mhz(double hz) {
+        char b[32];
+        snprintf(b, sizeof(b), "%.4f MHz", hz / 1e6);
+        return b;
+    }
+
+    void drawCellWindow() {
+        checkRetune();
+        // First time: open at the right-hand side, clear of other decoder windows
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 600, vp->WorkPos.y + 120), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(520, 420), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowBgAlpha(1.0f);
+        bool open = true;
+        if (!ImGui::Begin(CONCAT("TETRA Cell##", name), &open)) {
+            ImGui::End();
+            if (!open) { closeWindow(); }
+            return;
+        }
+
+        tetra::CellInfo c = receiver.snapshot();
+        if (!c.haveSync) {
+            ImGui::TextUnformatted(receiver.locked ? "Synchronising..." : "No TETRA downlink decoded yet.");
+            ImGui::TextDisabled("Tune the VFO onto a TETRA base station carrier (continuous signal, about 25 kHz wide).");
+        }
+        else if (ImGui::BeginTable(CONCAT("##tetra_cell_", name), 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
+            ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Air encryption (observed)").x + 8);
+            ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+            char b[160];
+
+            std::string country = tetra::countryForMcc(c.mcc);
+            snprintf(b, sizeof(b), "MCC %d, MNC %d%s%s", c.mcc, c.mnc, country.empty() ? "" : " (", country.c_str());
+            row("Network", std::string(b) + (country.empty() ? "" : ")"));
+            row("Colour code", std::to_string(c.colourCode));
+            if (c.haveSysinfo) {
+                row("Location area", std::to_string(c.locationArea));
+                row("Main carrier (downlink)", mhz(c.downlinkHz));
+                row("Uplink", c.uplinkHz > 0 ? mhz(c.uplinkHz) : "not defined");
+                row("Services", tetra::serviceDetailsText(c.serviceDetails));
+                row("Air encryption (cell)", (c.serviceDetails & 2) ? "Supported" : "Not supported");
+                snprintf(b, sizeof(b), "%d dBm", c.msTxPowerMaxDbm);
+                row("Max radio power", c.msTxPowerMaxDbm ? b : "-");
+                snprintf(b, sizeof(b), "%d dBm", c.rxLevAccessMinDbm);
+                row("Min access level", b);
+            }
+            else {
+                row("System info", "waiting for SYSINFO...");
+            }
+
+            if (c.resourcePdus) {
+                snprintf(b, sizeof(b), "%.0f%% of %llu signalling headers marked encrypted",
+                         100.0 * c.encryptedPdus / c.resourcePdus, (unsigned long long)c.resourcePdus);
+                row("Air encryption (observed)", b);
+            }
+
+            std::string ts;
+            for (int i = 0; i < 4; i++) {
+                if (i) { ts += "   "; }
+                ts += "TS" + std::to_string(i + 1) + ": " + tetra::slotUsageName(c.slotUsage[i]);
+            }
+            row("Timeslots", ts);
+
+            snprintf(b, sizeof(b), "TN %d  FN %d  MN %d", c.tn, c.fn, c.mn);
+            row("TDMA time", b);
+            row("Last SYNC", ageText(c.lastSync));
+            uint64_t total = c.blocksOk + c.blocksFailed;
+            snprintf(b, sizeof(b), "SYNC %llu, SYSINFO %llu, signalling blocks %llu/%llu ok",
+                     (unsigned long long)c.syncBlocks, (unsigned long long)c.sysinfoBlocks,
+                     (unsigned long long)c.blocksOk, (unsigned long long)total);
+            row("Decoded", b);
+            ImGui::EndTable();
+        }
+
+        ImGui::End();
+        if (!open) { closeWindow(); }
+    }
+
+    void closeWindow() {
+        showWindow = false;
+        config.acquire();
+        config.conf[name]["showWindow"] = false;
+        config.release(true);
+    }
+
+    std::string name;
+    bool enabled = false;
+
+    VFOManager::VFO* vfo = NULL;
+    dsp::sink::Handler<dsp::complex_t> sink;
+    tetra::Demodulator demod;
+    tetra::Receiver receiver;
+    std::vector<float> soft;
+    std::atomic<bool> resetRequested { true };
+    double lastFreq = 0.0;
+
+    EventHandler<ImGui::WaterFall::FFTRedrawArgs> fftRedrawHandler;
+    bool showWindow = true;
+};
+
+MOD_EXPORT void _INIT_() {
+    std::string root = (std::string)core::args["root"];
+    json def = json({});
+    config.setPath(root + "/tetra_decoder_config.json");
+    config.load(def);
+    config.enableAutoSave();
+}
+
+MOD_EXPORT ModuleManager::Instance* _CREATE_INSTANCE_(std::string name) {
+    return new TETRADecoderModule(name);
+}
+
+MOD_EXPORT void _DELETE_INSTANCE_(void* instance) {
+    delete (TETRADecoderModule*)instance;
+}
+
+MOD_EXPORT void _END_() {
+    config.disableAutoSave();
+    config.save();
+}

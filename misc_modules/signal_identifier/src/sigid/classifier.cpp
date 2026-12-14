@@ -121,7 +121,7 @@ namespace sigid {
             std::string base = fmtRate(rs) + ", " + bwS;
             bool pi4 = f.pi4Metric < -0.3f;
             if (pi4 && near(rs, 18000, 0.05) && bw > 14000.0 && bw < 30000.0) {
-                return make("TETRA", "pi/4-DQPSK " + base, tetraBand(fHz) ? 0.95f : 0.8f);
+                return make("TETRA", "pi/4-DQPSK " + base, tetraBand(fHz) ? 0.95f : 0.8f, "tetra_decoder");
             }
             if (pi4) { return make("pi/4-DQPSK digital", base, 0.55f); }
             if (f.pi4Metric > 0.3f) { return make("QPSK-type digital", base, 0.5f); }

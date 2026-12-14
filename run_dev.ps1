@@ -43,7 +43,7 @@ if (Test-Path $cfgPath) {
     $cfg = [pscustomobject]@{ modules = @($modules) }
 }
 # Make sure this fork's own modules have an instance in older configs
-$forkModules = @{ "ACARS Decoder" = "acars_decoder"; "Signal Identifier" = "signal_identifier" }
+$forkModules = @{ "ACARS Decoder" = "acars_decoder"; "Signal Identifier" = "signal_identifier"; "TETRA Decoder" = "tetra_decoder" }
 if ($cfg.PSObject.Properties.Name -contains "moduleInstances") {
     foreach ($inst in $forkModules.Keys) {
         if (-not ($cfg.moduleInstances.PSObject.Properties.Name -contains $inst)) {

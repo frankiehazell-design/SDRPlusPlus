@@ -201,7 +201,8 @@ private:
         const std::string& module = s.cls.decoder;
         std::string inst = findInstance(module);
         if (inst.empty()) {
-            inst = (module == "acars_decoder") ? "ACARS Decoder" : (module == "pager_decoder") ? "Pager Decoder" : module;
+            inst = (module == "acars_decoder") ? "ACARS Decoder" : (module == "pager_decoder") ? "Pager Decoder" :
+                   (module == "tetra_decoder") ? "TETRA Decoder" : module;
             if (core::moduleManager.createInstance(inst, module)) {
                 flog::error("Signal Identifier: could not create a '{}' instance", module);
                 return;
