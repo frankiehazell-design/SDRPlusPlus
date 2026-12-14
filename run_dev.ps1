@@ -1,0 +1,60 @@
+# Run a Windows development build of SDR++ from the build folder.
+# - creates root_dev from root (first run only)
+# - lists every built module DLL in root_dev/config.json
+# - copies HackRF/libusb/pthreads runtime DLLs next to sdrpp.exe
+param(
+    [string]$Config = "Release",
+    [string]$DepsDir = "C:\dev\sdr-deps",
+    [switch]$NoLaunch
+)
+$ErrorActionPreference = "Stop"
+$repo = $PSScriptRoot
+$bin = Join-Path $repo "build\$Config"
+$rootDev = Join-Path $repo "root_dev"
+
+if (-not (Test-Path (Join-Path $bin "sdrpp.exe"))) { throw "sdrpp.exe not found in $bin - build first." }
+
+if (-not (Test-Path $rootDev)) {
+    Copy-Item (Join-Path $repo "root") $rootDev -Recurse
+}
+
+# Runtime DLLs for the HackRF source
+foreach ($dll in "hackrf.dll", "libusb-1.0.dll", "pthreadVC3.dll") {
+    $src = Join-Path $DepsDir "bin\$dll"
+    if (Test-Path $src) { Copy-Item $src $bin -Force }
+}
+
+# Every module DLL built for this configuration
+$modules = Get-ChildItem (Join-Path $repo "build") -Recurse -Filter *.dll |
+    Where-Object { $_.Directory.Name -eq $Config -and $_.FullName -match '\\(source|sink|decoder|misc)_modules\\' -and $_.BaseName -eq $_.Directory.Parent.Name } |
+    ForEach-Object { $_.FullName -replace '\\', '/' }
+
+# Module folders also hold their own copies of dependency DLLs (rtaudio etc.)
+Get-ChildItem (Join-Path $repo "build") -Recurse -Filter rtaudio.dll |
+    Where-Object { $_.Directory.Name -eq $Config -and $_.DirectoryName -ne $bin } | Select-Object -First 1 |
+    ForEach-Object { Copy-Item $_.FullName $bin -Force }
+
+$cfgPath = Join-Path $rootDev "config.json"
+if (Test-Path $cfgPath) {
+    $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
+    $cfg.modules = @($modules)
+} else {
+    # SDR++ fills in every other key with its defaults on first start
+    $cfg = [pscustomobject]@{ modules = @($modules) }
+}
+# Make sure this fork's own modules have an instance in older configs
+if ($cfg.PSObject.Properties.Name -contains "moduleInstances" -and
+    -not ($cfg.moduleInstances.PSObject.Properties.Name -contains "ACARS Decoder")) {
+    $cfg.moduleInstances | Add-Member -NotePropertyName "ACARS Decoder" -NotePropertyValue ([pscustomobject]@{ module = "acars_decoder"; enabled = $false })
+}
+
+$resDir = (Join-Path $rootDev "res") -replace '\\', '/'
+$cfg | Add-Member -NotePropertyName resourcesDirectory -NotePropertyValue $resDir -Force
+$json = $cfg | ConvertTo-Json -Depth 32
+[System.IO.File]::WriteAllText($cfgPath, $json, (New-Object System.Text.UTF8Encoding $false))
+Write-Host "Configured $($modules.Count) modules in $cfgPath"
+
+if (-not $NoLaunch) {
+    Push-Location $bin
+    try { & .\sdrpp.exe -r $rootDev -c } finally { Pop-Location }
+}
