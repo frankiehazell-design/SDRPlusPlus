@@ -43,9 +43,13 @@ if (Test-Path $cfgPath) {
     $cfg = [pscustomobject]@{ modules = @($modules) }
 }
 # Make sure this fork's own modules have an instance in older configs
-if ($cfg.PSObject.Properties.Name -contains "moduleInstances" -and
-    -not ($cfg.moduleInstances.PSObject.Properties.Name -contains "ACARS Decoder")) {
-    $cfg.moduleInstances | Add-Member -NotePropertyName "ACARS Decoder" -NotePropertyValue ([pscustomobject]@{ module = "acars_decoder"; enabled = $false })
+$forkModules = @{ "ACARS Decoder" = "acars_decoder"; "Signal Identifier" = "signal_identifier" }
+if ($cfg.PSObject.Properties.Name -contains "moduleInstances") {
+    foreach ($inst in $forkModules.Keys) {
+        if (-not ($cfg.moduleInstances.PSObject.Properties.Name -contains $inst)) {
+            $cfg.moduleInstances | Add-Member -NotePropertyName $inst -NotePropertyValue ([pscustomobject]@{ module = $forkModules[$inst]; enabled = $false })
+        }
+    }
 }
 
 $resDir = (Join-Path $rootDev "res") -replace '\\', '/'

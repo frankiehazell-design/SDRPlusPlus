@@ -165,6 +165,8 @@ int sdrpp_main(int argc, char* argv[]) {
     // Module instances
     defConfig["moduleInstances"]["ACARS Decoder"]["module"] = "acars_decoder";
     defConfig["moduleInstances"]["ACARS Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["Signal Identifier"]["module"] = "signal_identifier";
+    defConfig["moduleInstances"]["Signal Identifier"]["enabled"] = false;
     defConfig["moduleInstances"]["Airspy Source"]["module"] = "airspy_source";
     defConfig["moduleInstances"]["Airspy Source"]["enabled"] = true;
     defConfig["moduleInstances"]["AirspyHF+ Source"]["module"] = "airspyhf_source";

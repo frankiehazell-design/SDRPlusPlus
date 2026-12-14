@@ -1,0 +1,316 @@
+#include "sigid.h"
+
+namespace sigid {
+    namespace {
+        // Strength of a spectral line near `freq`, as peak / local median, in dB (magnitude spectrum)
+        float lineStrengthDb(const std::vector<float>& mag, double binHz, double freq, double tolHz, double* foundFreq = nullptr) {
+            if (mag.empty()) { return 0.0f; }
+            long c = (long)std::lround(freq / binHz);
+            long tol = std::max<long>(1, (long)std::ceil(tolHz / binHz));
+            long best = -1;
+            for (long i = c - tol; i <= c + tol; i++) {
+                if (i < 1 || i >= (long)mag.size()) { continue; }
+                if (best < 0 || mag[i] > mag[best]) { best = i; }
+            }
+            if (best < 0) { return 0.0f; }
+            long w = 25;
+            std::vector<float> around;
+            for (long i = best - w; i <= best + w; i++) {
+                if (i < 1 || i >= (long)mag.size() || std::abs(i - best) <= 3) { continue; }
+                around.push_back(mag[i]);
+            }
+            if (around.size() < 8) { return 0.0f; }
+            float med = percentile(around, 0.5);
+            if (foundFreq) {
+                // Parabolic interpolation for a finer estimate
+                double off = 0.0;
+                if (best > 0 && best + 1 < (long)mag.size()) {
+                    double a = std::log(mag[best - 1] + 1e-20), b = std::log(mag[best] + 1e-20), g = std::log(mag[best + 1] + 1e-20);
+                    double den = a - 2 * b + g;
+                    if (std::abs(den) > 1e-12) { off = std::clamp(0.5 * (a - g) / den, -0.5, 0.5); }
+                }
+                *foundFreq = (best + off) * binHz;
+            }
+            return 20.0f * std::log10((mag[best] + 1e-20f) / (med + 1e-20f));
+        }
+
+        // Strongest line between minF and maxF
+        float strongestLine(const std::vector<float>& mag, double binHz, double minF, double maxF, double& freqOut) {
+            freqOut = 0.0;
+            if (mag.empty()) { return 0.0f; }
+            long lo = std::max<long>(2, (long)(minF / binHz));
+            long hi = std::min<long>((long)mag.size() - 2, (long)(maxF / binHz));
+            float bestDb = 0.0f;
+            for (long i = lo; i <= hi; i++) {
+                // only local maxima
+                if (mag[i] < mag[i - 1] || mag[i] < mag[i + 1]) { continue; }
+                double f;
+                float db = lineStrengthDb(mag, binHz, i * binHz, 0.0, &f);
+                if (db > bestDb) {
+                    bestDb = db;
+                    freqOut = f;
+                }
+            }
+            // Pulse-like discriminator outputs have strong harmonics: prefer the fundamental.
+            // Check the lowest sub-multiple first.
+            if (freqOut > 0.0) {
+                double top = freqOut;
+                float topDb = bestDb;
+                for (int k = 4; k >= 2; k--) {
+                    double fk = top / k;
+                    if (fk < minF) { continue; }
+                    double fh;
+                    float db = lineStrengthDb(mag, binHz, fk, std::max(2.0 * binHz, 0.01 * fk), &fh);
+                    if (db > 12.0f && db > topDb - 8.0f) {
+                        freqOut = fh;
+                        bestDb = db;
+                        break;
+                    }
+                }
+            }
+            return bestDb;
+        }
+
+        cf interp(const std::vector<cf>& x, double t) {
+            size_t i = (size_t)t;
+            float fr = (float)(t - (double)i);
+            if (i + 1 >= x.size()) { return x.back(); }
+            return x[i] * (1.0f - fr) + x[i + 1] * fr;
+        }
+
+        float interpf(const std::vector<float>& x, double t) {
+            size_t i = (size_t)t;
+            float fr = (float)(t - (double)i);
+            if (i + 1 >= x.size()) { return x.back(); }
+            return x[i] * (1.0f - fr) + x[i + 1] * fr;
+        }
+
+        // Noise-only magnitude spectra peak ~10 dB over their median across ~1000 bins;
+        // the tracker's voting across passes guards against the odd fluke above this.
+        constexpr float LINE_THRESHOLD_DB = 15.0f;
+
+        // 2 or 4 FSK levels from symbol-centre frequency samples.
+        // Looks at |deviation| normalised to the outer level: 4FSK has a separate
+        // inner peak near 1/3, while 2FSK/GMSK only has the outer peak plus an ISI tail.
+        int countFskLevels(const std::vector<float>& v) {
+            if (v.size() < 32) { return 0; }
+            float med = percentile(v, 0.5);
+            std::vector<float> dev(v.size());
+            for (size_t i = 0; i < v.size(); i++) { dev[i] = std::abs(v[i] - med); }
+            float scale = percentile(dev, 0.9);
+            if (scale < 1e-6f) { return 0; }
+
+            const int NB = 24; // bins of 0.05 over 0 .. 1.2
+            std::vector<float> h(NB, 0.0f);
+            for (float d : dev) {
+                int b = (int)(d / scale / 0.05f);
+                if (b >= 0 && b < NB) { h[b] += 1.0f; }
+            }
+            // light smoothing
+            std::vector<float> s(NB);
+            for (int i = 0; i < NB; i++) {
+                float a = h[i] * 2.0f, w = 2.0f;
+                if (i > 0) { a += h[i - 1]; w += 1.0f; }
+                if (i + 1 < NB) { a += h[i + 1]; w += 1.0f; }
+                s[i] = a / w;
+            }
+            // outer peak: around 1.0; inner candidate: 0.2 .. 0.5
+            int outer = 14;
+            for (int i = 14; i < NB; i++) { if (s[i] > s[outer]) { outer = i; } }
+            int inner = 4;
+            for (int i = 4; i <= 10; i++) { if (s[i] > s[inner]) { inner = i; } }
+            float valley = s[inner];
+            for (int i = inner; i <= outer; i++) { valley = std::min(valley, s[i]); }
+            bool innerPeak = s[inner] > 0.35f * s[outer] && valley < 0.7f * s[inner];
+            return innerPeak ? 4 : 2;
+        }
+    }
+
+    Features extractFeatures(const std::vector<cf>& chIn, double fs, const Detection& det) {
+        Features f;
+        f.bandwidthHz = det.bandwidthHz;
+        f.snrDb = det.snrDb;
+        size_t n = chIn.size();
+        if (n < 512) { return f; }
+
+        // In-channel SNR after the channel filter (noise bandwidth ~1.2x the detected width)
+        double snrLin = std::pow(10.0, det.snrDb / 10.0);
+        double snrCh = std::max(0.05, (snrLin - 1.0) / 1.2);
+        f.envelopeCvNoise = (float)std::sqrt(1.0 / (2.0 * snrCh));
+
+        // Remove the residual frequency offset (mean instantaneous frequency)
+        double meanDphi = 0.0;
+        {
+            cf acc(0.0f, 0.0f);
+            for (size_t k = 1; k < n; k++) { acc += chIn[k] * std::conj(chIn[k - 1]); }
+            meanDphi = std::arg(acc);
+        }
+        std::vector<cf> x(n);
+        {
+            double ph = 0.0;
+            for (size_t k = 0; k < n; k++) {
+                x[k] = chIn[k] * cf((float)std::cos(ph), (float)-std::sin(ph));
+                ph += meanDphi;
+                if (ph > PI) { ph -= 2 * PI; }
+            }
+        }
+
+        // Envelope statistics
+        std::vector<float> env(n), pow2(n);
+        double sum = 0.0, sum2 = 0.0;
+        for (size_t k = 0; k < n; k++) {
+            env[k] = std::abs(x[k]);
+            pow2[k] = env[k] * env[k];
+            sum += env[k];
+            sum2 += (double)env[k] * env[k];
+        }
+        double mean = sum / n;
+        double var = std::max(0.0, sum2 / n - mean * mean);
+        f.envelopeCv = (float)(std::sqrt(var) / (mean + 1e-20));
+
+        // Carrier: strongest narrow line near the centre vs total channel power
+        {
+            size_t nfft = prevPow2(std::min(n / 4, nextPow2((size_t)(fs / 20.0))));
+            nfft = std::max<size_t>(nfft, 256);
+            auto psd = welchPsd(x.data(), n, nfft);
+            double binHz = fs / nfft;
+            long c = (long)nfft / 2;
+            long half = std::max<long>(2, (long)(0.5 * det.bandwidthHz / binHz));
+            long search = std::max<long>(2, (long)(0.15 * det.bandwidthHz / binHz));
+            double total = 0.0;
+            for (long i = c - half; i <= c + half; i++) {
+                if (i >= 0 && i < (long)nfft) { total += psd[i]; }
+            }
+            long peak = c;
+            for (long i = c - search; i <= c + search; i++) {
+                if (i >= 0 && i < (long)nfft && psd[i] > psd[peak]) { peak = i; }
+            }
+            double car = 0.0;
+            for (long i = peak - 2; i <= peak + 2; i++) {
+                if (i >= 0 && i < (long)nfft) { car += psd[i]; }
+            }
+            f.carrierRatio = (float)(car / (total + 1e-30));
+        }
+
+        // Instantaneous frequency (Hz)
+        std::vector<float> fi(n - 1);
+        double fiSum2 = 0.0;
+        for (size_t k = 1; k < n; k++) {
+            fi[k - 1] = (float)(std::arg(x[k] * std::conj(x[k - 1])) * fs / (2.0 * PI));
+            fiSum2 += (double)fi[k - 1] * fi[k - 1];
+        }
+        f.fmDeviationHz = (float)std::sqrt(fiSum2 / fi.size());
+
+        // Symbol rate: spectral lines in |x|^2 (linear modulations) and in the
+        // magnitude of the discriminator's derivative (FSK transitions)
+        double maxRs = std::min(1.2 * det.bandwidthHz, 0.45 * fs);
+        double minRs = 250.0;
+        {
+            auto specEnv = realSpectrum(pow2);
+            // Smooth the discriminator over ~1/bandwidth first: removes noise far above
+            // the symbol rate while keeping the symbol transitions sharp
+            float clip = (float)(0.5 * fs);
+            size_t L = (size_t)std::max(1.0, std::round(fs / std::max(det.bandwidthHz, 1.0)));
+            std::vector<float> fis(fi.size());
+            double run = 0.0;
+            for (size_t k = 0; k < fi.size(); k++) {
+                run += std::clamp(fi[k], -clip, clip);
+                if (k >= L) { run -= std::clamp(fi[k - L], -clip, clip); }
+                fis[k] = (float)(run / (double)std::min(k + 1, L));
+            }
+            std::vector<float> dfi(fis.size() - 1);
+            for (size_t k = 1; k < fis.size(); k++) { dfi[k - 1] = std::abs(fis[k] - fis[k - 1]); }
+            auto specFm = realSpectrum(dfi);
+
+            double rsEnv = 0.0, rsFm = 0.0;
+            float dbEnv = specEnv.empty() ? 0.0f : strongestLine(specEnv, fs / (2.0 * specEnv.size()), minRs, maxRs, rsEnv);
+            float dbFm = specFm.empty() ? 0.0f : strongestLine(specFm, fs / (2.0 * specFm.size()), minRs, maxRs, rsFm);
+            if (dbEnv >= dbFm && dbEnv > LINE_THRESHOLD_DB) {
+                f.symbolRate = rsEnv;
+                f.symbolLineDb = dbEnv;
+                f.symbolLineFromEnvelope = true;
+            }
+            else if (dbFm > LINE_THRESHOLD_DB) {
+                f.symbolRate = rsFm;
+                f.symbolLineDb = dbFm;
+            }
+        }
+
+        if (f.symbolRate > 0.0) {
+            double sps = fs / f.symbolRate;
+
+            // FSK levels: smooth the discriminator over ~half a symbol, sample at the
+            // timing offset with the largest spread, then look at how the levels cluster.
+            {
+                size_t m = (size_t)std::max(1.0, std::round(sps * 0.5));
+                std::vector<float> sm(fi.size(), 0.0f);
+                double run = 0.0;
+                for (size_t k = 0; k < fi.size(); k++) {
+                    run += fi[k];
+                    if (k >= m) { run -= fi[k - m]; }
+                    sm[k] = (float)(run / m);
+                }
+                std::vector<float> best;
+                double bestVar = -1.0;
+                for (int o = 0; o < 8; o++) {
+                    std::vector<float> v;
+                    for (double t = m + o * sps / 8.0; t + 1 < sm.size(); t += sps) { v.push_back(interpf(sm, t)); }
+                    if (v.size() < 32) { continue; }
+                    double s = 0.0, s2 = 0.0;
+                    for (float a : v) { s += a; s2 += (double)a * a; }
+                    double vv = s2 / v.size() - (s / v.size()) * (s / v.size());
+                    if (vv > bestVar) { bestVar = vv; best = v; }
+                }
+                f.fskLevels = countFskLevels(best);
+            }
+
+            // pi/4-DQPSK vs QPSK-like: 4th power of the symbol-spaced phase difference
+            {
+                cf bestM(0.0f, 0.0f);
+                for (int o = 0; o < 16; o++) {
+                    cf acc(0.0f, 0.0f);
+                    int cnt = 0;
+                    for (double t = sps + o * sps / 16.0; t + 1 < x.size(); t += sps) {
+                        cf z = interp(x, t) * std::conj(interp(x, t - sps));
+                        float a = std::abs(z);
+                        if (a < 1e-20f) { continue; }
+                        z /= a;
+                        cf z2 = z * z;
+                        acc += z2 * z2;
+                        cnt++;
+                    }
+                    if (cnt) { acc /= (float)cnt; }
+                    if (std::abs(acc) > std::abs(bestM)) { bestM = acc; }
+                }
+                f.pi4Metric = std::abs(bestM) * (bestM.real() < 0 ? -1.0f : 1.0f);
+            }
+        }
+
+        // ACARS: AM audio carrying 2400 bps MSK on 1200/2400 Hz tones. Squaring the
+        // audio turns the MSK into discrete lines at 2400 and 4800 Hz.
+        if (f.carrierRatio > 0.15f && fs >= 11000.0) {
+            std::vector<float> a2(n);
+            for (size_t k = 0; k < n; k++) {
+                float a = (float)(env[k] - mean);
+                a2[k] = a * a;
+            }
+            auto spec = realSpectrum(a2);
+            if (!spec.empty()) {
+                double binHz = fs / (2.0 * spec.size());
+                float l1 = lineStrengthDb(spec, binHz, 2400.0, 40.0);
+                float l2 = lineStrengthDb(spec, binHz, 4800.0, 60.0);
+                f.acarsTones = (l1 > 14.0f && l2 > 10.0f);
+            }
+        }
+
+        // Broadcast FM stereo pilot at 19 kHz in the discriminator output
+        if (det.bandwidthHz > 80000.0 && fs > 45000.0) {
+            auto spec = realSpectrum(fi);
+            if (!spec.empty()) {
+                f.stereoPilot = lineStrengthDb(spec, fs / (2.0 * spec.size()), 19000.0, 50.0) > 15.0f;
+            }
+        }
+
+        return f;
+    }
+}

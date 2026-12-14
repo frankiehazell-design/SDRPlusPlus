@@ -1,0 +1,110 @@
+#pragma once
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <vector>
+#include "dsp_util.h"
+
+// Signal identifier core: finds signals in a block of wideband IQ, measures each one
+// and labels the likely signal type. Plain C++ so it can be tested without SDR++.
+namespace sigid {
+    // ---- Detection ----------------------------------------------------------
+
+    struct Detection {
+        double offsetHz = 0.0;     // centre, relative to the capture centre
+        double bandwidthHz = 0.0;  // occupied bandwidth (above floor + 3 dB)
+        float snrDb = 0.0f;        // mean in-band power over the noise floor
+        float peakDb = 0.0f;       // strongest bin over the noise floor
+    };
+
+    struct DetectorConfig {
+        float thresholdDb = 10.0f;     // a bin must be this far above the floor to start a detection
+        double minBandwidthHz = 300.0; // smaller detections are dropped
+        double mergeGapHz = 1500.0;    // detections closer than this are merged
+        double resolutionHz = 500.0;   // target FFT bin width
+    };
+
+    // Welch PSD + rolling noise floor + threshold
+    std::vector<Detection> detectSignals(const cf* x, size_t len, double sampleRate, const DetectorConfig& cfg);
+
+    // ---- Features -----------------------------------------------------------
+
+    struct Features {
+        double bandwidthHz = 0.0;
+        float snrDb = 0.0f;
+        float envelopeCv = 0.0f;      // std/mean of |x|: ~0 for FM/FSK, large for AM and linear PSK
+        float envelopeCvNoise = 0.0f; // the part of envelopeCv expected from noise alone
+        float carrierRatio = 0.0f;    // share of channel power in a narrow line at the centre (AM carrier)
+        double symbolRate = 0.0;      // 0 when no clear symbol-rate line was found
+        float symbolLineDb = 0.0f;    // how far the symbol-rate line stands above its surroundings
+        bool symbolLineFromEnvelope = false; // line came from |x|^2 (linear mod) rather than the FM discriminator
+        int fskLevels = 0;            // 2 or 4 when the FSK level analysis was conclusive
+        float pi4Metric = 0.0f;       // signed 4th-power phase metric: < 0 means pi/4-DQPSK-like, > 0 QPSK-like
+        bool acarsTones = false;      // AM audio with MSK lines at 2400 and 4800 Hz
+        bool stereoPilot = false;     // 19 kHz pilot in the FM discriminator
+        float fmDeviationHz = 0.0f;   // RMS instantaneous frequency
+    };
+
+    Features extractFeatures(const std::vector<cf>& ch, double fs, const Detection& det);
+
+    // ---- Classification -----------------------------------------------------
+
+    struct Classification {
+        std::string label;     // e.g. "TETRA"
+        std::string details;   // e.g. "pi/4-DQPSK, 18.0 kBd, 25 kHz"
+        std::string decoder;   // SDR++ module that can decode it ("acars_decoder", "pager_decoder", "radio:NFM" ...), or empty
+        float confidence = 0.0f;
+    };
+
+    Classification classify(const Features& f, double absFreqHz);
+
+    // ---- Analyzer with tracking ---------------------------------------------
+
+    struct TrackedSignal {
+        int id = 0;
+        double freqHz = 0.0;      // absolute centre frequency
+        double bandwidthHz = 0.0;
+        float snrDb = 0.0f;
+        Classification cls;
+        Features feat;
+        uint64_t firstSeen = 0;   // analysis pass counters
+        uint64_t lastSeen = 0;
+        int timesSeen = 0;
+        bool activeNow = false;
+    };
+
+    struct AnalyzerConfig {
+        DetectorConfig detector;
+        int maxAnalyzedPerPass = 16;   // the strongest N detections get full feature analysis
+        double maxChannelBandwidthHz = 400000.0; // wider ones are labelled from bandwidth/frequency only
+        int forgetAfterPasses = 120;   // drop signals not seen for this many passes
+    };
+
+    class Analyzer {
+    public:
+        explicit Analyzer(AnalyzerConfig cfg = AnalyzerConfig()) : cfg(cfg) {}
+
+        // Analyse one block of wideband IQ captured around centerFreqHz. Thread-safe.
+        void analyze(const cf* x, size_t len, double sampleRate, double centerFreqHz);
+
+        std::vector<TrackedSignal> signals();
+        void clear();
+        void setConfig(const AnalyzerConfig& c);
+        AnalyzerConfig getConfig();
+        uint64_t passCount();
+
+    private:
+        struct Track {
+            TrackedSignal sig;
+            std::vector<std::pair<Classification, float>> votes; // label -> accumulated score
+        };
+
+        void update(Track& t, double freq, const Detection& d, const Features* f, const Classification& c);
+
+        std::mutex mtx;
+        AnalyzerConfig cfg;
+        std::vector<Track> tracks;
+        uint64_t pass = 0;
+        int nextId = 1;
+    };
+}
