@@ -33,7 +33,8 @@ public:
         if (core::args["server"].b()) { return; }
 
         config.acquire();
-        fileSelect.setPath(config.conf["path"], true);
+        // Not marked as changed: the file is opened below rather than on the menu's first draw
+        fileSelect.setPath(config.conf["path"], false);
         config.release();
 
         handler.ctx = this;
@@ -45,6 +46,12 @@ public:
         handler.tuneHandler = tune;
         handler.stream = &stream;
         sigpath::sourceManager.registerSource("File", &handler);
+
+        // Open the saved file now, so --autostart can play it before the menu is first drawn
+        // (sample rate and frequency are applied by menuSelected when the source is selected)
+        if (fileSelect.pathIsValid()) {
+            openFile(false);
+        }
     }
 
     ~FileSourceModule() {
@@ -118,30 +125,7 @@ private:
 
         if (_this->fileSelect.render("##file_source_" + _this->name)) {
             if (_this->fileSelect.pathIsValid()) {
-                if (_this->reader != NULL) {
-                    _this->reader->close();
-                    delete _this->reader;
-                }
-                try {
-                    _this->reader = new WavReader(_this->fileSelect.path);
-                    if (_this->reader->getSampleRate() == 0) {
-                        _this->reader->close();
-                        delete _this->reader;
-                        _this->reader = NULL;
-                        throw std::runtime_error("Sample rate may not be zero");
-                    }
-                    _this->sampleRate = _this->reader->getSampleRate();
-                    core::setInputSampleRate(_this->sampleRate);
-                    std::string filename = std::filesystem::path(_this->fileSelect.path).filename().string();
-                    _this->centerFreq = _this->getFrequency(filename);
-                    tuner::tune(tuner::TUNER_MODE_IQ_ONLY, "", _this->centerFreq);
-                    //gui::freqSelect.minFreq = _this->centerFreq - (_this->sampleRate/2);
-                    //gui::freqSelect.maxFreq = _this->centerFreq + (_this->sampleRate/2);
-                    //gui::freqSelect.limitFreq = true;
-                }
-                catch (const std::exception& e) {
-                    flog::error("Error: {}", e.what());
-                }
+                _this->openFile();
                 config.acquire();
                 config.conf["path"] = _this->fileSelect.path;
                 config.release(true);
@@ -149,6 +133,33 @@ private:
         }
 
         ImGui::Checkbox("Float32 Mode##_file_source", &_this->float32Mode);
+    }
+
+    void openFile(bool apply = true) {
+        if (reader != NULL) {
+            reader->close();
+            delete reader;
+            reader = NULL;
+        }
+        try {
+            reader = new WavReader(fileSelect.path);
+            if (reader->getSampleRate() == 0) {
+                reader->close();
+                delete reader;
+                reader = NULL;
+                throw std::runtime_error("Sample rate may not be zero");
+            }
+            sampleRate = reader->getSampleRate();
+            std::string filename = std::filesystem::path(fileSelect.path).filename().string();
+            centerFreq = getFrequency(filename);
+            if (apply) {
+                core::setInputSampleRate(sampleRate);
+                tuner::tune(tuner::TUNER_MODE_IQ_ONLY, "", centerFreq);
+            }
+        }
+        catch (const std::exception& e) {
+            flog::error("Error: {}", e.what());
+        }
     }
 
     static void worker(void* ctx) {
