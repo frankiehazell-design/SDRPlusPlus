@@ -7,7 +7,8 @@ include(${SDRPP_MODULE_CMAKE})
 
 if (MSVC)
     # Lib path
-    target_link_directories(hackrf_source PRIVATE "C:/Program Files/PothosSDR/bin/")
+    target_link_directories(hackrf_source PRIVATE "${SDRPP_WIN_DEPS_DIR}/bin/" "${SDRPP_WIN_DEPS_DIR}/lib/")
+    target_include_directories(hackrf_source PRIVATE "${SDRPP_WIN_DEPS_DIR}/include/libhackrf/")
 
     target_link_libraries(hackrf_source PRIVATE hackrf)
 elseif (ANDROID)
