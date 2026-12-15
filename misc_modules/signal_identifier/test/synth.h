@@ -182,6 +182,39 @@ static void addDmr(Scene& s, double f, double amp) {
     addFm(s, f, amp, [&](double t) { return sampleAt(v, 4800.0 * sps, t); });
 }
 
+// Digital voice: random 4FSK symbols with a frame sync word (hex dibits: 01 +3, 00 +1, 10 -1, 11 -3) every
+// `frame` symbols, starting at a random point of the frame
+static void addVoice4fsk(Scene& s, double f, double amp, double rate, const char* syncHex, int frame, double outerDev) {
+    std::vector<int> sync;
+    for (const char* p = syncHex; *p; p++) {
+        int v = (*p >= '0' && *p <= '9') ? *p - '0' : (*p & ~0x20) - 'A' + 10;
+        static const int lv[4] = { 1, 3, -1, -3 };
+        sync.push_back(lv[(v >> 2) & 3]);
+        sync.push_back(lv[v & 3]);
+    }
+    int sps = (int)std::lround(48000.0 / rate);
+    size_t k = (size_t)randInt(frame);
+    auto v = fskFreqs(rate, sps, (size_t)(s.dur * rate) + 4, [&]() {
+        size_t pos = k++ % (size_t)frame;
+        int lvl = pos < sync.size() ? sync[pos] : (randInt(4) * 2 - 3);
+        return lvl * outerDev / 3.0;
+    }, 0.15);
+    addFm(s, f, amp, [&](double t) { return sampleAt(v, rate * sps, t); });
+}
+
+// D-STAR: GMSK 4800 bit/s, +-1.2 kHz, with the 24-bit voice sync every 2016 bits (420 ms)
+static void addDstar(Scene& s, double f, double amp) {
+    static const char* SYNC = "101010101011010001101000";
+    int sps = 10;
+    size_t k = (size_t)randInt(2016);
+    auto v = fskFreqs(4800, sps, (size_t)(s.dur * 4800) + 4, [&]() {
+        size_t pos = k++ % 2016;
+        int b = pos < 24 ? SYNC[pos] == '1' : randInt(2);
+        return b ? 1200.0 : -1200.0;
+    }, 0.25);
+    addFm(s, f, amp, [&](double t) { return sampleAt(v, 4800.0 * sps, t); });
+}
+
 static void addPocsag(Scene& s, double f, double amp) {
     int sps = 20;
     auto v = fskFreqs(1200, sps, (size_t)(s.dur * 1200) + 4, [&]() { return randInt(2) ? 4500.0 : -4500.0; }, 0.1);
@@ -443,3 +476,22 @@ static bool sample(int fam, std::vector<float>& feat, std::string& desc, double 
     return true;
 }
 
+
+// Whatever `make` adds, switched on for onSec out of every periodSec (from a random phase), with 0.3 ms power
+// ramps: a TDMA handset's bursts
+static void addGated(Scene& s, double onSec, double periodSec, const std::function<void(Scene&)>& make) {
+    Scene t(s.center, s.dur);
+    make(t);
+    double phase = urand(0.0, periodSec);
+    const double ramp = 0.0003;
+    for (size_t i = 0; i < s.x.size(); i++) {
+        double u = std::fmod(i / s.fs + phase, periodSec);
+        double g = 0.0;
+        if (u < onSec) {
+            g = 1.0;
+            if (u < ramp) { g = 0.5 - 0.5 * std::cos(PI * u / ramp); }
+            else if (onSec - u < ramp) { g = 0.5 - 0.5 * std::cos(PI * (onSec - u) / ramp); }
+        }
+        s.x[i] += t.x[i] * (float)g;
+    }
+}

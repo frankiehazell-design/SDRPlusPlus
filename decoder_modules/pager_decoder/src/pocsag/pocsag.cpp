@@ -210,6 +210,11 @@ namespace pocsag {
         };
         st.batches++;
         if (onBatch) { onBatch(r.baud); }
+        // Decode the whole batch first: correcting up to 2 errors accepts about a quarter of random words, so a batch
+        // that is mostly unreadable (the transmission fading or ending) gives junk "addresses", not pages
+        int32_t info[16];
+        int fixedBits[16];
+        int ok = 0;
         for (int k = 0; k < 16; k++) {
             uint32_t cw = 0;
             float rel[32];
@@ -218,29 +223,38 @@ namespace pocsag {
                 cw |= (uint32_t)(t > 0) << (31 - j);
                 rel[j] = std::abs(t);
             }
-            int fixed = 0;
-            int32_t info = decodeCodeword(cw, rel, &fixed);
+            fixedBits[k] = 0;
+            info[k] = decodeCodeword(cw, rel, &fixedBits[k]);
             st.codewords++;
-            if (info < 0) {
-                // Unreadable: inside a message it is most likely another message word
-                if (inPage) { cur.messageWords++; }
-                continue;
-            }
-            st.codewordsOk++;
-            uint32_t fixedCw = encodeCodeword((uint32_t)info);
-            if (!((info >> 20) & 1)) {
-                flushPage(true);
-                if (fixedCw == IDLE) { continue; }
-                cur = Page();
-                cur.capcode = ((((uint32_t)info >> 2) & 0x3FFFF) << 3) | (uint32_t)(k / 2);
-                cur.function = info & 3;
-                cur.baud = r.baud;
-                cur.corrected = fixed;
-                inPage = true;
-            }
-            else if (inPage) {
-                cur.messageWords++;
-                cur.corrected += fixed;
+            ok += info[k] >= 0;
+        }
+        st.codewordsOk += ok;
+        if (ok < MIN_GOOD_CODEWORDS) {
+            st.badBatches++;
+            flushPage(false);
+        }
+        else {
+            for (int k = 0; k < 16; k++) {
+                if (info[k] < 0) {
+                    // Unreadable: inside a message it is most likely another message word
+                    if (inPage) { cur.messageWords++; }
+                    continue;
+                }
+                uint32_t fixedCw = encodeCodeword((uint32_t)info[k]);
+                if (!((info[k] >> 20) & 1)) {
+                    flushPage(true);
+                    if (fixedCw == IDLE) { continue; }
+                    cur = Page();
+                    cur.capcode = ((((uint32_t)info[k] >> 2) & 0x3FFFF) << 3) | (uint32_t)(k / 2);
+                    cur.function = info[k] & 3;
+                    cur.baud = r.baud;
+                    cur.corrected = fixedBits[k];
+                    inPage = true;
+                }
+                else if (inPage) {
+                    cur.messageWords++;
+                    cur.corrected += fixedBits[k];
+                }
             }
         }
 

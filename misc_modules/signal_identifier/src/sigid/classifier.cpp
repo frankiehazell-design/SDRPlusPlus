@@ -76,7 +76,6 @@ namespace sigid {
         if (f.fskLevels == 4) {
             if (near(rs, 4800)) { return make("DMR / P25", "4FSK " + base, 0.75f, "dmr_decoder"); }
             if (near(rs, 2400)) { return make("dPMR / NXDN", "4FSK " + base, 0.65f, "dmr_decoder"); }
-            if (near(rs, 3600)) { return make("YSF / System Fusion", "4FSK " + base, 0.5f); }
             if (near(rs, 1600) && bw < 20000.0) { return make("FLEX pager", "4FSK " + base, 0.55f, "pager_decoder"); }
             return make("4FSK digital", "4FSK " + base, 0.4f);
         }
@@ -112,6 +111,41 @@ namespace sigid {
             else if (bw > 4.0e6) { c = make("Wideband (TV/LTE/Wi-Fi?)", bwS, 0.3f); }
             else { c = make("Wideband signal", bwS, 0.3f); }
             return c;
+        }
+        // TETRA handset (uplink, or direct mode): one burst per 56.67 ms TDMA frame, 1 to 3 slots of 14.17 ms long,
+        // in a 25 kHz channel. DMR's 2-slot bursts (27.5 ms every 60 ms, 12.5 kHz) are told apart by the period.
+        if (f.burstCount >= 2 && f.burstPeriodSec > 0.0f && std::abs(f.burstPeriodSec - 0.05667) < 0.0015 && bw > 12000.0 &&
+            bw < 32000.0) {
+            double slots = f.burstOnSec / 0.014167;
+            int k = (int)std::lround(slots);
+            if (k >= 1 && k <= 3 && std::abs(slots - k) < 0.2) {
+                bool modOk = f.symbolRate > 0.0 && near(f.symbolRate, 18000, 0.05) && f.pi4Metric < -0.3f;
+                char d[160];
+                snprintf(d, sizeof(d), "%s%.0f ms bursts every 56.7 ms (%d slot%s of 4), %s", modOk ? "pi/4-DQPSK 18 kBd, " : "",
+                         f.burstOnSec * 1000.0f, k, k == 1 ? "" : "s", bwS.c_str());
+                std::string det = d;
+                // Paired downlink: 10 MHz up in the 380-470 MHz bands, 45 MHz up at 870-876 MHz
+                double dl = inMHz(fHz, 380.0, 385.0) || inMHz(fHz, 410.0, 420.0) || inMHz(fHz, 450.0, 460.0) ? fHz + 10e6
+                            : inMHz(fHz, 870.0, 876.0)                                                     ? fHz + 45e6
+                                                                                                          : 0.0;
+                if (dl > 0.0) {
+                    char e[64];
+                    snprintf(e, sizeof(e), "; its base station is likely at %.4f MHz", dl / 1e6);
+                    det += e;
+                }
+                float conf = modOk ? (tetraBand(fHz) ? 0.95f : 0.85f) : (tetraBand(fHz) ? 0.8f : 0.6f);
+                return make("TETRA uplink", det, conf);
+            }
+        }
+        // A digital voice frame sync word names the system outright
+        if (!f.syncProtocol.empty()) {
+            const std::string& p = f.syncProtocol;
+            bool decodable = p == "DMR" || p.rfind("NXDN", 0) == 0 || p == "dPMR";
+            char d[96];
+            const char* mod = p == "D-STAR" ? "GMSK" : (p == "P25 Phase 1" || p.find("YSF") != std::string::npos) ? "C4FM" : "4FSK";
+            snprintf(d, sizeof(d), "%s, %d frame sync%s, %s", mod,
+                     f.syncHits, f.syncHits == 1 ? "" : "s", bwS.c_str());
+            return make(p, d, 0.9f, decodable ? "dmr_decoder" : "");
         }
 
         // 406.0-406.1 MHz is reserved for distress beacons: 160 ms of carrier, then 400 bit/s phase modulation
@@ -248,7 +282,8 @@ namespace sigid {
         if (has("Carrier")) { return { FAM_CW }; }
         if (has("WFM")) { return { FAM_WFM }; }
         if (has("AIS") || has("Radiosonde") || has("2FSK / GMSK")) { return { FAM_GMSK, FAM_FSK2 }; }
-        if (has("DMR") || has("NXDN") || has("YSF") || has("4FSK")) { return { FAM_FSK4 }; }
+        if (has("DMR") || has("NXDN") || has("YSF") || has("4FSK") || has("P25") || has("dPMR")) { return { FAM_FSK4 }; }
+        if (has("D-STAR")) { return { FAM_GMSK, FAM_FSK2 }; }
         if (has("POCSAG") || has("FLEX") || has("FSK digital") || has("FSK data")) { return { FAM_FSK2, FAM_GMSK }; }
         if (has("APT") || has("APRS") || has("NFM") || label == "FM") { return { FAM_NFM, FAM_WFM }; }
         if (has("TETRA") || has("pi/4")) { return { FAM_PI4DQPSK }; }
@@ -288,7 +323,8 @@ namespace sigid {
         f.learnedFamily = p.family;
         f.learnedProb = p.prob;
         // Decided by structure the model has no family for (chirps) or by a reserved band: the model only comments
-        if (c.label.find("LoRa") != std::string::npos || c.label == "406 MHz distress beacon") {
+        if (c.label.find("LoRa") != std::string::npos || c.label == "406 MHz distress beacon" || !f.syncProtocol.empty() ||
+            c.label == "TETRA uplink") {
             char n2[48];
             snprintf(n2, sizeof(n2), "  [model: %s %.0f%%]", familyName(p.family), p.prob * 100.0f);
             c.details += n2;

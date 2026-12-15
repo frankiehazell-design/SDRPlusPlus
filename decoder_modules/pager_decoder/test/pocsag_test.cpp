@@ -93,8 +93,9 @@ static int runFile(const char* path, double fs) {
     while ((n = fread(buf.data(), sizeof(buf[0]), buf.size(), f)) > 0) { rx.process(buf.data(), n); }
     fclose(f);
     const Stats& s = rx.stats();
-    printf("%llu transmissions, %llu batches, codewords ok %llu/%llu, %d pages (%d cut off), %d bits corrected\n",
-           (unsigned long long)s.transmissions, (unsigned long long)s.batches, (unsigned long long)s.codewordsOk, (unsigned long long)s.codewords,
+    printf("%llu transmissions, %llu batches (%llu too garbled for pages), codewords ok %llu/%llu, %d pages (%d cut off), %d bits corrected\n",
+           (unsigned long long)s.transmissions, (unsigned long long)s.batches, (unsigned long long)s.badBatches, (unsigned long long)s.codewordsOk,
+           (unsigned long long)s.codewords,
            pages, incomplete, corrected);
     for (auto& [k, v] : kinds) { printf("  %-24s %d\n", k.c_str(), v); }
     return 0;
@@ -167,6 +168,32 @@ int main(int argc, char** argv) {
         printf("       SNR %4.1f dB: %d/20 pages right, %d wrong\n", snr, right, wrong);
         if (snr >= 9.0) { check(right == 20 && wrong == 0, "every page at " + std::to_string((int)snr) + " dB"); }
         else { check(wrong <= 1, "at most one wrong page at " + std::to_string((int)snr) + " dB"); }
+    }
+
+    printf("Garbled batches\n");
+    {
+        // 10 transmissions: one good batch with a page, then a batch of random words (heavy fading) between two good
+        // sync words, then idle. Correcting 2 errors accepts ~26% of random words, half of them "addresses".
+        std::vector<std::vector<uint8_t>> txs;
+        std::uniform_int_distribution<uint32_t> any32;
+        for (int t = 0; t < 10; t++) {
+            auto bits = transmission({ { (uint32_t)(5000 + t * 8), 0, 2 } });
+            for (int b = 0; b < 2; b++) {
+                for (int j = 31; j >= 0; j--) { bits.push_back((SYNC >> j) & 1); }
+                for (int k = 0; k < 16; k++) {
+                    uint32_t w = b == 0 ? any32(rng) : IDLE;
+                    for (int j = 31; j >= 0; j--) { bits.push_back((w >> j) & 1); }
+                }
+            }
+            txs.push_back(bits);
+        }
+        auto x = modulate(txs, 1200, fs, 4500, 0, 20);
+        Receiver rx(fs);
+        int right = 0, junk = 0;
+        rx.onPage = [&](const Page& p) { (p.capcode >= 5000 && p.capcode < 5080 && p.messageWords == 2 ? right : junk)++; };
+        rx.process(x.data(), x.size());
+        check(right == 10 && junk == 0, "10 real pages, " + std::to_string(junk) + " junk pages from the garbled batches (" +
+                                            std::to_string(rx.stats().badBatches) + " batches skipped)");
     }
 
     printf("Noise only\n");

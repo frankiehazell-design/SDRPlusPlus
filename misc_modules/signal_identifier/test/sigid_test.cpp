@@ -3,6 +3,7 @@
 //   cl /std:c++17 /O2 /EHsc /Isrc test\sigid_test.cpp src\sigid\*.cpp
 #include "sigid/sigid.h"
 #include "sigid/bandmap.h"
+#include "sigid/marks.h"
 #include <cstdio>
 #include <functional>
 #include <random>
@@ -82,6 +83,24 @@ int main(int argc, char** argv) {
         addNfmVoice(s, 389.900e6, 0.04);
         s.noise(0.01);
         std::string path = std::string(argv[2]) + "/sigid_uhf_scene_390000000Hz.wav";
+        bool ok = writeWav(path, s);
+        printf("%s %s\n", ok ? "wrote" : "could not write", path.c_str());
+        return ok ? 0 : 1;
+    }
+
+    // sigid_test --wav-tetra <folder>: 8 s at 382.5 MHz with signals that come and go, for the waterfall boxes
+    if (argc == 3 && std::string(argv[1]) == "--wav-tetra") {
+        Scene s(382.5e6, 8.0);
+        auto during = [&](double t0, double t1, const std::function<void(Scene&)>& make) {
+            Scene t(s.center, s.dur);
+            make(t);
+            for (size_t i = (size_t)(t0 * s.fs); i < (size_t)(t1 * s.fs) && i < s.x.size(); i++) { s.x[i] += t.x[i]; }
+        };
+        addTetra(s, 382.0125e6, 0.05);   // base station, on all the time
+        during(1.0, 5.5, [](Scene& t) { addGated(t, 231 / 18000.0, 0.056667, [](Scene& u) { addTetra(u, 382.4125e6, 0.06); }); });
+        during(3.0, 6.5, [](Scene& t) { addNfmVoice(t, 382.9e6, 0.04); });
+        s.noise(0.01);
+        std::string path = std::string(argv[2]) + "/sigid_tetra_scene_382500000Hz.wav";
         bool ok = writeWav(path, s);
         printf("%s %s\n", ok ? "wrote" : "could not write", path.c_str());
         return ok ? 0 : 1;
@@ -172,6 +191,159 @@ int main(int argc, char** argv) {
         }
         bool ok = got == "LoRa";
         printf("  %s 80 ms LoRa packet, 250 kHz wide in a 2 MHz span: %s (kept, not dropped as an impulse)\n", ok ? "ok  " : "FAIL", got.c_str());
+        if (!ok) { failures++; }
+    }
+
+    // Digital voice systems named by their frame sync words (each in its own scene, 0.5 s)
+    {
+        struct Case {
+            const char* want;
+            double rate;
+            const char* sync;
+            int frame;
+            double dev;
+        };
+        const Case cases[] = {
+            { "DMR", 4800, "755FD7DF75F7", 144, 1944 },              // base station voice sync, every 30 ms
+            { "P25 Phase 1", 4800, "5575F5FF77FF", 864, 1800 },      // frame sync at the start of each 180 ms LDU
+            { "System Fusion (YSF)", 4800, "D471C9634D", 480, 2100 }, // every 100 ms frame
+            { "NXDN48", 2400, "CDF59", 192, 1050 },                  // every 80 ms frame
+            { "dPMR", 2400, "5FF77D", 192, 1050 },                   // FS2 every 80 ms
+        };
+        for (const auto& cs : cases) {
+            Analyzer an;
+            for (int p = 0; p < 3; p++) {
+                Scene s(446.0e6, 0.5);
+                addVoice4fsk(s, 446.1e6, 0.05, cs.rate, cs.sync, cs.frame, cs.dev);
+                s.noise(0.01);
+                an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+            }
+            std::string got = "(nothing)";
+            for (const auto& sg : an.signals()) {
+                if (std::abs(sg.freqHz - 446.1e6) < 5e3) { got = sg.cls.label + " (" + sg.cls.details.substr(0, 40) + ")"; }
+            }
+            bool ok = got.rfind(cs.want, 0) == 0;
+            printf("  %s %s sync word: %s\n", ok ? "ok  " : "FAIL", cs.want, got.c_str());
+            if (!ok) { failures++; }
+        }
+        {
+            Analyzer an;
+            for (int p = 0; p < 3; p++) {
+                Scene s(145.0e6, 0.5);
+                addDstar(s, 145.1e6, 0.05);
+                s.noise(0.01);
+                an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+            }
+            std::string got = "(nothing)";
+            for (const auto& sg : an.signals()) {
+                if (std::abs(sg.freqHz - 145.1e6) < 5e3) { got = sg.cls.label + " (" + sg.cls.details.substr(0, 40) + ")"; }
+            }
+            bool ok = got.rfind("D-STAR", 0) == 0;
+            printf("  %s D-STAR sync word: %s\n", ok ? "ok  " : "FAIL", got.c_str());
+            if (!ok) { failures++; }
+        }
+        // Without a sync word (random 4FSK) the label stays the rate-based one, and no scene elsewhere gets a sync label
+        Analyzer an;
+        for (int p = 0; p < 3; p++) {
+            Scene s(446.0e6, 0.5);
+            addDmr(s, 446.1e6, 0.05);
+            s.noise(0.01);
+            an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+        }
+        std::string got = "(nothing)";
+        for (const auto& sg : an.signals()) {
+            if (std::abs(sg.freqHz - 446.1e6) < 5e3) { got = sg.cls.label; }
+        }
+        bool ok = got == "DMR / P25";
+        printf("  %s random 4FSK at 4800 Bd with no sync word: %s\n", ok ? "ok  " : "FAIL", got.c_str());
+        if (!ok) { failures++; }
+        // False alarms: 20 single passes of random 4FSK at each rate, none may carry a sync label
+        int falses = 0;
+        for (int k = 0; k < 60; k++) {
+            Analyzer a2;
+            Scene s(446.0e6, 0.5);
+            double rate = k < 20 ? 4800 : 2400;
+            if (k >= 40) {   // random GMSK at 4800 bit/s (radiosonde-like), for the D-STAR check
+                int sps = 10;
+                auto v = fskFreqs(4800, sps, (size_t)(s.dur * 4800) + 4, [&]() { return randInt(2) ? 2400.0 : -2400.0; }, 0.25);
+                addFm(s, 446.1e6, 0.05, [&](double t) { return sampleAt(v, 4800.0 * sps, t); });
+            }
+            else { addVoice4fsk(s, 446.1e6, 0.05, rate, "", 1, rate == 4800 ? 1944 : 1050); }
+            s.noise(0.01);
+            a2.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+            for (const auto& sg : a2.signals()) { falses += !sg.feat.syncProtocol.empty(); }
+        }
+        printf("  %s random 4FSK and GMSK (60 passes at 2400 and 4800 Bd): %d sync labels\n", falses == 0 ? "ok  " : "FAIL", falses);
+        if (falses) { failures++; }
+    }
+
+    // TETRA handsets: one 12.8 ms burst (231 symbols) per 56.67 ms frame, or two slots for data; a base station is
+    // on all the time. Bursts on DMR timing (27.5 ms every 60 ms) are not TETRA.
+    {
+        const double FRAME = 0.056667, SLOT1 = 231 / 18000.0, SLOT2 = (255 + 231) / 18000.0;
+        for (int rep = 0; rep < 3; rep++) {
+            runScene("TETRA uplink and downlink", 382.5e6, [&](Scene& s) {
+                addGated(s, SLOT1, FRAME, [](Scene& t) { addTetra(t, 382.2125e6, 0.05); });
+                addGated(s, SLOT2, FRAME, [](Scene& t) { addTetra(t, 382.8125e6, 0.05); });
+                addTetra(s, 382.5125e6, 0.05);
+            }, { { 382.2125e6, "TETRA uplink" }, { 382.8125e6, "TETRA uplink" }, { 382.5125e6, "TETRA" } });
+        }
+        runScene("Bursts on other timings", 412.5e6, [&](Scene& s) {
+            addGated(s, 0.0275, 0.060, [](Scene& t) { addDmr(t, 412.2e6, 0.05); });
+            addGated(s, SLOT1, 0.060, [](Scene& t) { addTetra(t, 412.8e6, 0.05); });
+        }, {});
+        Analyzer an;
+        int uplinks = 0;
+        for (int p = 0; p < 6; p++) {
+            Scene s(412.5e6);
+            addGated(s, 0.0275, 0.060, [](Scene& t) { addDmr(t, 412.2e6, 0.05); });
+            addGated(s, SLOT1, 0.060, [](Scene& t) { addTetra(t, 412.8e6, 0.05); });
+            s.noise(0.01);
+            an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+            for (const auto& sg : an.signals()) { uplinks += sg.lastSeen == an.passCount() && sg.cls.label == "TETRA uplink"; }
+        }
+        printf("  %s DMR-timed 4FSK bursts and pi/4-DQPSK bursts every 60 ms: %d TETRA uplink labels in 6 passes\n",
+               uplinks == 0 ? "ok  " : "FAIL", uplinks);
+        if (uplinks) { failures++; }
+    }
+
+    // Waterfall boxes: consecutive passes extend one box, a gap or a retune starts another, old ones scroll off
+    {
+        printf("Waterfall boxes\n");
+        sigid::MarkHistory mh;
+        auto sig = [](int id, double f, uint64_t seen) {
+            sigid::TrackedSignal s;
+            s.id = id;
+            s.freqHz = f;
+            s.bandwidthHz = 25000;
+            s.lastSeen = seen;
+            s.cls.label = "TETRA";
+            return s;
+        };
+        // Pass p captures lines 20p..20p+4. Signal 1 seen in passes 1-3 and 6; signal 2 only in pass 2.
+        for (uint64_t p = 1; p <= 6; p++) {
+            std::vector<sigid::TrackedSignal> v;
+            v.push_back(sig(1, 390e6, (p <= 3 || p == 6) ? p : 0));
+            v.push_back(sig(2, 391e6, p == 2 ? 2 : 0));
+            mh.addPass(v, p, 20 * p, 20 * p + 4, 390.5e6, 1000);
+        }
+        const auto& m = mh.marks();
+        bool ok = m.size() == 3 && m[0].signalId == 1 && m[0].firstLine == 20 && m[0].lastLine == 64 && m[1].signalId == 2 &&
+                  m[1].firstLine == 40 && m[1].lastLine == 44 && m[2].signalId == 1 && m[2].firstLine == 120;
+        printf("  %s passes 1-3 make one box (lines 20-64), a gap starts a new one, a single pass makes a short box\n", ok ? "ok  " : "FAIL");
+        if (!ok) { failures++; }
+
+        // A retune between consecutive passes starts a new box at the new centre
+        std::vector<sigid::TrackedSignal> v{ sig(1, 390e6, 7) };
+        mh.addPass(v, 7, 140, 144, 392e6, 1000);
+        ok = mh.marks().size() == 4 && mh.marks().back().centreHz == 392e6 && mh.marks()[2].lastLine == 124;
+        printf("  %s a retune starts a new box\n", ok ? "ok  " : "FAIL");
+        if (!ok) { failures++; }
+
+        // Boxes that scrolled off the bottom are dropped
+        mh.addPass({}, 8, 5000, 5004, 392e6, 1000);
+        ok = mh.marks().empty();
+        printf("  %s boxes more than the waterfall height old are dropped\n", ok ? "ok  " : "FAIL");
         if (!ok) { failures++; }
     }
 

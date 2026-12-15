@@ -1,4 +1,6 @@
+#include <algorithm>
 #include "sigid.h"
+#include <map>
 
 namespace sigid {
     namespace {
@@ -220,6 +222,190 @@ namespace sigid {
         f.chirpSpanHz = percentile(sm, 0.98) - percentile(sm, 0.02);
     }
 
+    // Digital voice systems are told apart by their frame sync words, not their symbol rate: DMR, P25 Phase 1,
+    // System Fusion and NXDN96 all send 4800 symbols/s, dPMR and NXDN48 2400. The words are dibits (01 +3, 00 +1,
+    // 10 -1, 11 -3), the same mapping all of them use. DMR, NXDN and dPMR words are those of dmr_decoder.
+    namespace {
+        struct SyncPattern {
+            const char* proto;
+            const char* hex;
+            double rate;
+            int minHits;   // short words occur by chance more often: ask for two
+        };
+        const SyncPattern SYNCS[] = {
+            { "DMR", "755FD7DF75F7", 4800, 1 }, { "DMR", "DFF57D75DF5D", 4800, 1 }, { "DMR", "7F7D5DD57DFD", 4800, 1 },
+            { "DMR", "D5D7F77FD757", 4800, 1 }, { "DMR", "5D577F7757FF", 4800, 1 }, { "DMR", "F7FDD5DDFD55", 4800, 1 },
+            { "DMR", "7DFFD5F55D5F", 4800, 1 }, { "DMR", "D7557F5FF7F5", 4800, 1 },
+            { "P25 Phase 1", "5575F5FF77FF", 4800, 1 },
+            { "System Fusion (YSF)", "D471C9634D", 4800, 1 },
+            { "NXDN96", "CDF59", 4800, 2 },
+            { "NXDN48", "CDF59", 2400, 2 },
+            { "dPMR", "57FF5F75D577", 2400, 1 },
+            { "dPMR", "5FF77D", 2400, 2 },
+        };
+
+        std::vector<int> syncSymbols(const char* hex) {
+            std::vector<int> out;
+            for (const char* p = hex; *p; p++) {
+                int v = (*p >= '0' && *p <= '9') ? *p - '0' : (*p & ~0x20) - 'A' + 10;
+                for (int sh = 2; sh >= 0; sh -= 2) {
+                    int d = (v >> sh) & 3;
+                    static const int lv[4] = { 1, 3, -1, -3 };
+                    out.push_back(lv[d]);
+                }
+            }
+            return out;
+        }
+    }
+
+    static void voiceSync(const std::vector<float>& fi, double fs, double bw, Features& f) {
+        if (bw < 3000.0 || bw > 16000.0) { return; }
+        std::map<std::string, std::vector<double>> hits;   // protocol -> times of the hits (s)
+        for (double rate : { 2400.0, 4800.0 }) {
+            const double sps = fs / rate;
+            if (sps < 3.0) { continue; }
+            const size_t nsym = (size_t)((fi.size() - 1) / sps) - 1;
+            if (nsym < 48) { continue; }
+            std::vector<float> sym(nsym), mag(nsym);
+            std::vector<int> hard(nsym);
+            for (int phase = 0; phase < 8; phase++) {
+                const double t0 = phase * sps / 8.0;
+                for (size_t k = 0; k < nsym; k++) {
+                    double c = t0 + (k + 0.5) * sps;
+                    long a = (long)(c - sps / 4.0), b = (long)(c + sps / 4.0);
+                    double acc = 0.0;
+                    for (long i = a; i <= b; i++) { acc += fi[i]; }
+                    sym[k] = (float)(acc / (b - a + 1));
+                    mag[k] = std::abs(sym[k]);
+                }
+                float outer = percentile(mag, 0.9);
+                if (outer <= 0.0f) { continue; }
+                size_t inner = 0;
+                for (size_t k = 0; k < nsym; k++) {
+                    float v = sym[k] / outer * 3.0f;
+                    hard[k] = v > 2.0f ? 3 : v > 0.0f ? 1 : v > -2.0f ? -1 : -3;
+                    inner += hard[k] == 1 || hard[k] == -1;
+                }
+                // Only a real 4-level signal: many sync words use the outer levels alone, which a 2FSK signal
+                // (nothing but outer levels) would match by chance. Random 4FSK data is half inner levels.
+                double innerShare = (double)inner / nsym;
+                if (rate == 4800.0 && bw < 9000.0) {
+                    // D-STAR (GMSK, 4800 bit/s) sends 0x55 0x2D 0x16, least significant bit first, every 420 ms in its
+                    // voice stream. Only the sign of each symbol is used (GMSK smoothing makes 2-level symbols look like
+                    // inner levels), so this runs on any signal; exact match only (24 bits, ~1 in 16 million), and no
+                    // other system's sync word contains the pattern.
+                    static const char* DSTAR = "101010101011010001101000";
+                    for (size_t k = 0; k + 24 <= nsym; k++) {
+                        for (int pol = 1; pol >= -1; pol -= 2) {
+                            bool ok = true;
+                            for (int j = 0; j < 24 && ok; j++) { ok = ((sym[k + j] * pol > 0) == (DSTAR[j] == '1')); }
+                            if (!ok) { continue; }
+                            double when = (t0 + k * sps) / fs;
+                            auto& h = hits["D-STAR"];
+                            bool seen = false;
+                            for (double w : h) { seen |= std::abs(w - when) < 2.0 / rate; }
+                            if (!seen) { h.push_back(when); }
+                        }
+                    }
+                }
+                if (innerShare < 0.3 || innerShare > 0.7) { continue; }
+                for (const auto& sp : SYNCS) {
+                    if (sp.rate != rate) { continue; }
+                    static std::map<const char*, std::vector<int>> cache;
+                    auto it = cache.find(sp.hex);
+                    if (it == cache.end()) { it = cache.emplace(sp.hex, syncSymbols(sp.hex)).first; }
+                    const std::vector<int>& t = it->second;
+                    const size_t L = t.size();
+                    const int allowed = L >= 20 ? 1 : 0;
+                    for (size_t k = 0; k + L <= nsym; k++) {
+                        for (int pol = 1; pol >= -1; pol -= 2) {   // either polarity (inverted spectrum)
+                            int err = 0;
+                            for (size_t j = 0; j < L && err <= allowed; j++) { err += hard[k + j] != pol * t[j]; }
+                            if (err > allowed) { continue; }
+                            double when = (t0 + k * sps) / fs;
+                            auto& h = hits[sp.proto];
+                            bool seen = false;
+                            for (double w : h) { seen |= std::abs(w - when) < 2.0 / rate; }   // same sync at another phase
+                            if (!seen) { h.push_back(when); }
+                        }
+                    }
+                }
+            }
+        }
+        auto ds = hits.find("D-STAR");
+        if (ds != hits.end()) {
+            f.syncHits = (int)ds->second.size();
+            f.syncProtocol = "D-STAR";
+        }
+        for (const auto& sp : SYNCS) {
+            auto it = hits.find(sp.proto);
+            if (it == hits.end() || (int)it->second.size() < sp.minHits) { continue; }
+            if ((int)it->second.size() > f.syncHits) {
+                f.syncHits = (int)it->second.size();
+                f.syncProtocol = sp.proto;
+            }
+        }
+    }
+
+    // Every burst that starts and ends inside the window: how many, how long, how often. TDMA handsets repeat a
+    // burst every frame (TETRA: one 14.2 ms slot every 56.67 ms), so the timing names them.
+    static void burstTiming(const std::vector<cf>& x, double fs, Features& f) {
+        size_t n = x.size();
+        size_t w = std::max<size_t>(8, (size_t)(fs * 0.001));   // ~1 ms power smoothing
+        if (n < 20 * w) { return; }
+        std::vector<float> ps(n);
+        double run = 0.0;
+        for (size_t k = 0; k < n; k++) {
+            run += std::norm(x[k]);
+            if (k >= w) { run -= std::norm(x[k - w]); }
+            ps[k] = (float)(run / (double)std::min(k + 1, w));
+        }
+        float hi = percentile(ps, 0.95);
+        if (!(hi > 0.0f) || percentile(ps, 0.2) > hi * 0.1f) { return; }   // no clear off level: not bursty
+        float thr = hi * 0.25f;
+        // Runs above the threshold; dips shorter than 1 ms inside a burst (modulation) are bridged
+        std::vector<std::pair<size_t, size_t>> runs;
+        size_t start = 0, lastOn = 0;
+        bool in = false;
+        for (size_t k = 0; k < n; k++) {
+            if (ps[k] > thr) {
+                if (!in) {
+                    if (!runs.empty() && k - runs.back().second < w) {
+                        start = runs.back().first;
+                        runs.pop_back();
+                    }
+                    else { start = k; }
+                    in = true;
+                }
+                lastOn = k;
+            }
+            else if (in) {
+                runs.push_back({ start, lastOn });
+                in = false;
+            }
+        }
+        // Keep whole bursts (not cut by the window edges) at least 2 ms long. The 1 ms average starts a quarter
+        // window late and ends three quarters late, so the measured length is half a window too long.
+        std::vector<double> starts, lens;
+        for (const auto& [a, b] : runs) {
+            double len = (double)(b - a + 1) - 0.5 * w;
+            if (a < 2 * w || len < 0.002 * fs) { continue; }
+            starts.push_back(a / fs);
+            lens.push_back(len / fs);
+        }
+        f.burstCount = (int)lens.size();
+        if (lens.empty()) { return; }
+        std::vector<double> l = lens;
+        std::nth_element(l.begin(), l.begin() + l.size() / 2, l.end());
+        f.burstOnSec = (float)l[l.size() / 2];
+        if (starts.size() >= 2) {
+            std::vector<double> d;
+            for (size_t i = 1; i < starts.size(); i++) { d.push_back(starts[i] - starts[i - 1]); }
+            std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
+            f.burstPeriodSec = (float)d[d.size() / 2];
+        }
+    }
+
     Features extractFeatures(const std::vector<cf>& chAll, double fs, const Detection& det) {
         Features f;
         f.bandwidthHz = det.bandwidthHz;
@@ -229,6 +415,7 @@ namespace sigid {
         std::vector<cf> burst;
         double snrOnDb = det.snrDb;
         bool gated = longestBurst(chAll, fs, burst, snrOnDb, f.burstSeconds, f.onThroughout);
+        if (!f.onThroughout) { burstTiming(chAll, fs, f); }
         const std::vector<cf>& chIn = gated ? burst : chAll;
         size_t n = chIn.size();
 
@@ -320,6 +507,7 @@ namespace sigid {
         }
         f.fmDeviationHz = (float)std::sqrt(fiSum2 / fi.size());
         chirpMetric(fi, fs, det.bandwidthHz, f);
+        voiceSync(fi, fs, det.bandwidthHz, f);
         {
             double m2 = fiSum2 / fi.size(), m4 = 0.0;
             for (float v : fi) { m4 += (double)v * v * v * v; }

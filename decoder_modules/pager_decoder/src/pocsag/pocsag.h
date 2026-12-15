@@ -23,6 +23,7 @@ namespace pocsag {
 
     struct Stats {
         uint64_t transmissions = 0, batches = 0, codewords = 0, codewordsOk = 0, pages = 0;
+        uint64_t badBatches = 0;   // fewer than MIN_GOOD_CODEWORDS readable: no pages taken from them
     };
 
     // The 32 bits of a codeword for 21 information bits (bit 20 is the flag: 0 address, 1 message), MSB first
@@ -32,6 +33,8 @@ namespace pocsag {
 
     const uint32_t SYNC = 0x7CD215D8u;
     const uint32_t IDLE = 0x7A89C197u;
+    // A batch needs this many of its 16 codewords readable before pages are taken from it
+    const int MIN_GOOD_CODEWORDS = 10;
 
     class Receiver {
     public:

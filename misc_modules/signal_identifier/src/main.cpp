@@ -13,10 +13,12 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <map>
 #include <mutex>
 #include <thread>
 #include "sigid/sigid.h"
 #include "sigid/bandmap.h"
+#include "sigid/marks.h"
 #include <ctime>
 #include <filesystem>
 
@@ -54,12 +56,19 @@ public:
         if (c.contains("dwellPasses")) { dwellPasses = c["dwellPasses"]; }
         if (c.contains("extraPasses")) { extraPasses = c["extraPasses"]; }
         if (c.contains("showMap")) { showMap = c["showMap"]; }
+        if (c.contains("showBoxes")) { showBoxes = c["showBoxes"]; }
         config.release();
         applyAnalyzerConfig();
 
         fftRedrawHandler.ctx = this;
         fftRedrawHandler.handler = fftRedraw;
         gui::waterfall.onFFTRedraw.bindHandler(&fftRedrawHandler);
+        wfRedrawHandler.ctx = this;
+        wfRedrawHandler.handler = wfRedraw;
+        gui::waterfall.onWaterfallRedraw.bindHandler(&wfRedrawHandler);
+        inputHandler.ctx = this;
+        inputHandler.handler = wfInput;
+        gui::waterfall.onInputProcess.bindHandler(&inputHandler);
 
         gui::menu.registerEntry(name, menuHandler, this, this);
 
@@ -70,6 +79,8 @@ public:
     ~SignalIdentifierModule() {
         gui::menu.removeEntry(name);
         gui::waterfall.onFFTRedraw.unbindHandler(&fftRedrawHandler);
+        gui::waterfall.onWaterfallRedraw.unbindHandler(&wfRedrawHandler);
+        gui::waterfall.onInputProcess.unbindHandler(&inputHandler);
         disable();
     }
 
@@ -113,10 +124,12 @@ private:
         std::unique_lock<std::mutex> lck(_this->snapMtx, std::try_to_lock);
         if (!lck.owns_lock()) { return; }
         if (_this->snapWanted == 0 || _this->snapReady) { return; }
+        if (_this->snapFill == 0) { _this->snapStartLine = gui::waterfall.waterfallLinesPushed; }
         size_t n = std::min((size_t)count, _this->snapWanted - _this->snapFill);
         memcpy(&_this->snap[_this->snapFill], data, n * sizeof(dsp::complex_t));
         _this->snapFill += n;
         if (_this->snapFill >= _this->snapWanted) {
+            _this->snapEndLine = gui::waterfall.waterfallLinesPushed;
             _this->snapReady = true;
             lck.unlock();
             _this->snapCv.notify_all();
@@ -125,6 +138,7 @@ private:
 
     void workerLoop() {
         std::vector<sigid::cf> local;
+        uint64_t capStart = 0, capEnd = 0;
         while (true) {
             double fs = sigpath::iqFrontEnd.getEffectiveSamplerate();
             double center = gui::waterfall.getCenterFrequency();
@@ -147,6 +161,8 @@ private:
                 else {
                     snapWanted = 0;
                     local.swap(snap);
+                    capStart = snapStartLine;
+                    capEnd = snapEndLine;
                     waitingForData = false;
                 }
             }
@@ -156,6 +172,11 @@ private:
                 sigpath::iqFrontEnd.getEffectiveSamplerate() == fs) {
                 auto t0 = std::chrono::steady_clock::now();
                 analyzer.analyze(local.data(), local.size(), fs, center);
+                {
+                    auto sigs = analyzer.signals();
+                    std::lock_guard<std::mutex> lck(marksMtx);
+                    marks.addPass(sigs, analyzer.passCount(), capStart, capEnd, center, (uint64_t)std::max(wfRows.load(), 100) + 50);
+                }
                 lastPassMs = (float)std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 if (scanning) {
                     if (settle > 0) { settle--; }   // the first capture after a retune may hold old samples
@@ -483,11 +504,20 @@ private:
         if (ImGui::Checkbox(CONCAT("Label waterfall##sigid_labels_", _this->name), &_this->showLabels)) {
             _this->saveSetting("showLabels", _this->showLabels);
         }
+        if (ImGui::Checkbox(CONCAT("Boxes on waterfall##sigid_boxes_", _this->name), &_this->showBoxes)) {
+            _this->saveSetting("showBoxes", _this->showBoxes);
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Outline each identified signal where it appears in the waterfall.\n"
+                              "Click a tag to decode or listen; right click for more.");
+        }
         if (ImGui::Checkbox(CONCAT("Active signals only##sigid_active_", _this->name), &_this->activeOnly)) {
             _this->saveSetting("activeOnly", _this->activeOnly);
         }
         if (ImGui::Button(CONCAT("Clear##sigid_clear_", _this->name), ImVec2(menuWidth, 0))) {
             _this->analyzer.clear();
+            std::lock_guard<std::mutex> lck(_this->marksMtx);
+            _this->marks.clear();
         }
 
         ImGui::Separator();
@@ -579,6 +609,9 @@ private:
 
     static void fftRedraw(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
         SignalIdentifierModule* _this = (SignalIdentifierModule*)ctx;
+        // Tooltip and menu for the tags drawn last frame, then start this frame's list
+        if (_this->enabled) { _this->tagPopups(); }
+        _this->hitBoxes.clear();
         if (!_this->enabled) { return; }
         _this->applyPendingTune();
         auto sigs = _this->analyzer.signals();
@@ -616,6 +649,151 @@ private:
             dl->AddRectFilled(ImVec2(x0, args.min.y), ImVec2(x1, args.max.y), labelColor(s, s.activeNow ? 28 : 12));
             dl->AddRectFilled(ImVec2(tx0, y0), ImVec2(tx0 + ts.x + 6.0f, y0 + ts.y), labelColor(s, alpha));
             dl->AddText(ImVec2(tx0 + 3.0f, y0), IM_COL32(0, 0, 0, 255), text);
+            hitBoxes.push_back({ ImVec2(tx0, y0), ImVec2(tx0 + ts.x + 6.0f, y0 + ts.y), s });
+        }
+    }
+
+    // ---- Boxes on the waterfall ---------------------------------------------
+
+    static void wfRedraw(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
+        SignalIdentifierModule* _this = (SignalIdentifierModule*)ctx;
+        _this->wfRows = (int)(args.max.y - args.min.y);
+        if (!_this->enabled || !_this->showBoxes) { return; }
+        std::vector<sigid::Mark> ms;
+        {
+            std::lock_guard<std::mutex> lck(_this->marksMtx);
+            ms = _this->marks.marks();
+        }
+        _this->drawBoxes(args, ms);
+    }
+
+    static sigid::TrackedSignal markSignal(const sigid::Mark& m) {
+        sigid::TrackedSignal s;
+        s.id = m.signalId;
+        s.freqHz = m.freqHz;
+        s.bandwidthHz = m.bandwidthHz;
+        s.snrDb = m.snrDb;
+        s.cls = m.cls;
+        s.activeNow = true;
+        return s;
+    }
+
+    // One box per stretch of time a signal was seen: the rows of the captures that saw it. Rows drawn before a
+    // retune show the old centre frequency, so each box is shifted by how far the centre has moved since.
+    void drawBoxes(const ImGui::WaterFall::FFTRedrawArgs& args, const std::vector<sigid::Mark>& ms) {
+        ImDrawList* dl = args.window->DrawList;
+        uint64_t now = gui::waterfall.waterfallLinesPushed;
+        double centreNow = gui::waterfall.getCenterFrequency();
+        float th = ImGui::GetTextLineHeight();
+        std::map<int, size_t> newest;
+        for (size_t i = 0; i < ms.size(); i++) { newest[ms[i].signalId] = i; }
+        std::vector<std::pair<ImVec2, ImVec2>> tags;
+
+        dl->PushClipRect(args.min, args.max, true);
+        for (size_t i = 0; i < ms.size(); i++) {
+            const sigid::Mark& m = ms[i];
+            double shift = centreNow - m.centreHz;
+            double lo = m.freqHz - m.bandwidthHz / 2.0 + shift, hi = m.freqHz + m.bandwidthHz / 2.0 + shift;
+            if (hi < args.lowFreq || lo > args.highFreq) { continue; }
+            float y0 = args.min.y + (float)(now > m.lastLine ? now - m.lastLine : 0);
+            float y1 = args.min.y + (float)(now > m.firstLine ? now - m.firstLine : 0);
+            if (y0 >= args.max.y) { continue; }
+            y1 = std::min(std::max(y1, y0 + 4.0f), args.max.y);
+            float x0 = (float)(args.min.x + (lo - args.lowFreq) * args.freqToPixelRatio);
+            float x1 = (float)(args.min.x + (hi - args.lowFreq) * args.freqToPixelRatio);
+            x0 = std::clamp(x0, args.min.x, args.max.x);
+            x1 = std::clamp(std::max(x1, x0 + 3.0f), args.min.x, args.max.x);
+
+            sigid::TrackedSignal s = markSignal(m);
+            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), labelColor(s, 40));
+            dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), labelColor(s, 230), 0.0f, 0, 1.5f * style::uiScale);
+
+            // A tag on the newest box of each signal, and on any box tall enough to hold one without clutter
+            if (newest[m.signalId] != i && (y1 - y0) < 3.0f * th) { continue; }
+            const char* text = m.cls.label.c_str();
+            ImVec2 tsz = ImGui::CalcTextSize(text);
+            float tx = std::clamp(x0, args.min.x, std::max(args.min.x, args.max.x - tsz.x - 6.0f));
+            float ty = y0 + 1.0f;
+            bool clash = true;
+            for (int k = 0; k < 4 && clash; k++) {
+                clash = false;
+                for (const auto& [a, b] : tags) {
+                    if (tx < b.x && tx + tsz.x + 6.0f > a.x && ty < b.y && ty + tsz.y > a.y) { clash = true; break; }
+                }
+                if (clash) { ty += th + 2.0f; }
+            }
+            if (clash || ty + tsz.y > args.max.y) { continue; }
+            ImVec2 a(tx, ty), b(tx + tsz.x + 6.0f, ty + tsz.y);
+            dl->AddRectFilled(a, b, labelColor(s, 220));
+            dl->AddText(ImVec2(tx + 3.0f, ty), IM_COL32(0, 0, 0, 255), text);
+            tags.push_back({ a, b });
+            hitBoxes.push_back({ a, b, s });
+        }
+        dl->PopClipRect();
+    }
+
+    // Before the waterfall handles the mouse: a click on a tag decodes or listens (right click: menu), and the
+    // waterfall does not also move the VFO
+    static void wfInput(ImGui::WaterFall::InputHandlerArgs args, void* ctx) {
+        SignalIdentifierModule* _this = (SignalIdentifierModule*)ctx;
+        if (_this->clickedInTag) {
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+                _this->clickedInTag = false;
+            }
+            gui::waterfall.inputHandled = true;
+            return;
+        }
+        if (!_this->enabled) { return; }
+        for (auto it = _this->hitBoxes.rbegin(); it != _this->hitBoxes.rend(); ++it) {
+            if (!ImGui::IsMouseHoveringRect(it->min, it->max)) { continue; }
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                if (canDecode(it->sig)) { openDecoder(it->sig); }
+                else { listen(it->sig); }
+                _this->clickedInTag = true;
+                gui::waterfall.inputHandled = true;
+            }
+            else if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                _this->menuSig = it->sig;
+                _this->openMenu = true;
+                _this->clickedInTag = true;
+                gui::waterfall.inputHandled = true;
+            }
+            break;
+        }
+    }
+
+    void tagPopups() {
+        if (openMenu) {
+            ImGui::OpenPopup("##sigid_tag_menu");
+            openMenu = false;
+        }
+        if (ImGui::BeginPopup("##sigid_tag_menu")) {
+            const sigid::TrackedSignal& s = menuSig;
+            ImGui::Text("%s  (%d%%)", s.cls.label.c_str(), (int)std::round(s.cls.confidence * 100.0f));
+            ImGui::TextDisabled("%.4f MHz, %.1f kHz wide, SNR %.0f dB", s.freqHz / 1e6, s.bandwidthHz / 1e3, s.snrDb);
+            if (!s.cls.details.empty()) { ImGui::TextDisabled("%s", s.cls.details.c_str()); }
+            ImGui::Separator();
+            if (canDecode(s) && ImGui::MenuItem(("Decode in " + instanceNameFor(s.cls.decoder)).c_str())) { openDecoder(s); }
+            if (ImGui::MenuItem("Listen")) { listen(s); }
+            if (ImGui::MenuItem("Copy frequency")) {
+                char f[32];
+                snprintf(f, sizeof(f), "%.0f", s.freqHz);
+                ImGui::SetClipboardText(f);
+            }
+            ImGui::EndPopup();
+            return;
+        }
+        for (auto it = hitBoxes.rbegin(); it != hitBoxes.rend(); ++it) {
+            if (!ImGui::IsMouseHoveringRect(it->min, it->max)) { continue; }
+            const sigid::TrackedSignal& s = it->sig;
+            ImGui::BeginTooltip();
+            ImGui::Text("%s  (%d%%)", s.cls.label.c_str(), (int)std::round(s.cls.confidence * 100.0f));
+            ImGui::TextDisabled("%.4f MHz, %.1f kHz wide, SNR %.0f dB", s.freqHz / 1e6, s.bandwidthHz / 1e3, s.snrDb);
+            if (!s.cls.details.empty()) { ImGui::TextDisabled("%s", s.cls.details.c_str()); }
+            ImGui::TextUnformatted(canDecode(s) ? ("Click: decode in " + instanceNameFor(s.cls.decoder) + "\nRight click: more").c_str()
+                                                : "Click: listen\nRight click: more");
+            ImGui::EndTooltip();
+            break;
         }
     }
 
@@ -906,6 +1084,24 @@ private:
     std::string mapStatus;
 
     EventHandler<ImGui::WaterFall::FFTRedrawArgs> fftRedrawHandler;
+    EventHandler<ImGui::WaterFall::FFTRedrawArgs> wfRedrawHandler;
+    EventHandler<ImGui::WaterFall::InputHandlerArgs> inputHandler;
+
+    // Waterfall boxes
+    bool showBoxes = true;
+    std::mutex marksMtx;
+    sigid::MarkHistory marks;                 // guarded by marksMtx
+    uint64_t snapStartLine = 0, snapEndLine = 0;   // guarded by snapMtx
+    std::atomic<int> wfRows{ 1000 };          // waterfall height in rows, from the GUI
+    // Clickable tags drawn last frame (GUI thread only)
+    struct HitBox {
+        ImVec2 min, max;
+        sigid::TrackedSignal sig;
+    };
+    std::vector<HitBox> hitBoxes;
+    bool clickedInTag = false;
+    sigid::TrackedSignal menuSig;
+    bool openMenu = false;
 };
 
 MOD_EXPORT void _INIT_() {

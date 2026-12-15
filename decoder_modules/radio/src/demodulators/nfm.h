@@ -16,6 +16,11 @@ namespace demod {
         }
 
         double tone() const { return toneHz.load(); }
+        int dcs() const { return dcsN.load(); }
+        int dcsInv() const { return dcsI.load(); }
+        int bursts() const { return burstCount.load(); }
+        bool burstActive() const { return burstOn.load(); }
+        double burstAge() const { return burstSince.load(); }
 
         int run() {
             int count = base_type::_in->read();
@@ -25,6 +30,13 @@ namespace demod {
             for (int i = 0; i < count; i++) { mono[i] = in[i].l; }
             det.process(mono.data(), count);
             toneHz = det.tone();
+            bool inv = false;
+            int c = det.dcsCode(inv);
+            dcsN = inv ? -1 : c;
+            dcsI = det.dcsInverted();
+            burstCount = det.toneBurst().bursts();
+            burstOn = det.toneBurst().isActive();
+            burstSince = det.toneBurst().secondsSince();
             memcpy(base_type::out.writeBuf, in, count * sizeof(dsp::stereo_t));
             base_type::_in->flush();
             if (!base_type::out.swap(count)) { return -1; }
@@ -34,7 +46,9 @@ namespace demod {
     private:
         subtone::Detector det{ 50000.0 };
         std::vector<float> mono;
-        std::atomic<double> toneHz{ 0.0 };
+        std::atomic<double> toneHz{ 0.0 }, burstSince{ -1.0 };
+        std::atomic<int> dcsN{ -1 }, dcsI{ -1 }, burstCount{ 0 };
+        std::atomic<bool> burstOn{ false };
     };
 
     class NFM : public Demodulator {
@@ -82,8 +96,16 @@ namespace demod {
                 _config->release(true);
             }
             double t = tap.tone();
+            int dn = tap.dcs(), di = tap.dcsInv();
             if (t > 0.0) { ImGui::Text("CTCSS tone: %.1f Hz", t); }
-            else { ImGui::TextDisabled("CTCSS tone: none"); }
+            else if (dn >= 0 && di >= 0) { ImGui::Text("DCS: D%03oN (same as D%03oI)", dn, di); }
+            else if (dn >= 0) { ImGui::Text("DCS: D%03oN", dn); }
+            else if (di >= 0) { ImGui::Text("DCS: D%03oI", di); }
+            else { ImGui::TextDisabled("CTCSS / DCS: none"); }
+            if (tap.burstActive()) { ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "1750 Hz tone burst"); }
+            else if (tap.bursts() > 0) {
+                ImGui::TextDisabled("1750 Hz bursts: %d, last %.0f s ago", tap.bursts(), tap.burstAge());
+            }
         }
 
         void setBandwidth(double bandwidth) {

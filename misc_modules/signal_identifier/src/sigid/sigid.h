@@ -53,10 +53,16 @@ namespace sigid {
         float spectralFlatness = 0.0f;// geometric / arithmetic mean of the in-band spectrum (1 = flat)
         float burstSeconds = 0.0f;    // length of a burst that started and ended inside the window (0: none)
         bool onThroughout = false;    // on for the whole window (no gap at all)
+        int burstCount = 0;           // bursts that started and ended inside the window
+        float burstOnSec = 0.0f;      // their median length
+        float burstPeriodSec = 0.0f;  // median time from one burst's start to the next (0: fewer than 2 bursts)
         // Chirp spread spectrum (LoRa): the instantaneous frequency sweeps linearly across the band and wraps
         float chirpLinearity = 0.0f;  // share of short steps that rise (or fall) at the common sweep rate
         double chirpRateHzPerS = 0.0; // sweep rate; negative for down-chirps
         double chirpSpanHz = 0.0;     // range of frequencies the sweep covers
+        // Digital voice frame sync found in the FM discriminator (DMR, P25, YSF, NXDN, dPMR), or empty
+        std::string syncProtocol;
+        int syncHits = 0;
         // Learned classifier output (filled by classify)
         int learnedFamily = -1;
         float learnedProb = 0.0f;

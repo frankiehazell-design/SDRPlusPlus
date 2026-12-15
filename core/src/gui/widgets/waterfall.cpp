@@ -864,6 +864,17 @@ namespace ImGui {
         if (bandplan != NULL && bandplanVisible) {
             drawBandPlan();
         }
+        if (waterfallVisible) {
+            FFTRedrawArgs wargs;
+            wargs.min = wfMin;
+            wargs.max = wfMax;
+            wargs.lowFreq = lowerFreq;
+            wargs.highFreq = upperFreq;
+            wargs.freqToPixelRatio = (double)dataWidth / viewBandwidth;
+            wargs.pixelToFreqRatio = viewBandwidth / (double)dataWidth;
+            wargs.window = window;
+            onWaterfallRedraw.emit(wargs);
+        }
 
         if (!waterfallVisible) {
             buf_mtx.unlock();
@@ -904,6 +915,7 @@ namespace ImGui {
                 waterfallFb[j] = waterfallPallet[id];
             }
             waterfallUpdate = true;
+            waterfallLinesPushed++;
         }
         else {
             doZoom(drawDataStart, drawDataSize, rawFFTSize, dataWidth, rawFFTs, latestFFT);

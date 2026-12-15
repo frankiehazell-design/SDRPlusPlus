@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <vector>
 #include <mutex>
 #include <gui/widgets/bandplan.h>
@@ -180,6 +181,11 @@ namespace ImGui {
         };
 
         Event<FFTRedrawArgs> onFFTRedraw;
+        // Emitted after the waterfall image and VFOs are drawn: min/max are the waterfall area, for drawing over it
+        Event<FFTRedrawArgs> onWaterfallRedraw;
+        // Lines added to the waterfall so far. One line is one pixel row, newest at the top, so a line pushed when
+        // this read N is now (waterfallLinesPushed - N) rows below the top of the waterfall
+        std::atomic<uint64_t> waterfallLinesPushed{ 0 };
 
         struct InputHandlerArgs {
             ImVec2 fftRectMin;

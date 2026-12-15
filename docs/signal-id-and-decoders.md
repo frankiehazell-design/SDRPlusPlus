@@ -413,6 +413,11 @@ Test (`test/pocsag_test.cpp`):
 - All three speeds decode every page, including with inverted tones.
 - All 20 pages come through, with none wrong, down to 5 dB.
 - 120 s of noise gives no pages.
+- A batch of random words between two good sync words (heavy fading) gives no junk pages; without the batch gate below it gave 22 from 10 such batches.
+
+**Checked on air (December 2026):** a POCSAG network at 153.350 MHz. In 5 minutes: 9 transmissions at both 1200 and 2400 Bd, 18 batches, 222 of 288 codewords readable, 112 pages, almost all tone-only alerts (a network that mostly calls pagers without a message). Some batches had 12 codewords needing no correction at all, which noise practically never produces.
+
+That recording also showed a weakness. Correcting up to 2 errors accepts about a quarter of all random 32-bit words, and half of those look like addresses. So the weak last batch of a fading transmission (5 or 7 of 16 words readable) turned its noise into "tone only" pages. Now a batch needs at least 10 of its 16 codewords readable before any pages are taken from it; the 3 such batches in the recording are skipped and counted.
 
 ### Scanner: waiting for bursts, and watch mode
 
@@ -484,7 +489,61 @@ The NFM demodulator now passes its audio through a small block that measures the
 - The audio is low-passed at 300 Hz (4th-order Butterworth) and averaged down to 2 kS/s, so speech and audio tones cannot fold down into the tone band; the last 1.5 s are compared with the 50 standard tones every 0.25 s.
 - A tone is reported when it is at least 8 times stronger than any tone two or more places away, holds a quarter of the 60–260 Hz power, and wins twice running.
 - Tests (`radio/test/subtone_test.cpp`): all 50 tones identified exactly under speech and noise, no tone from speech or noise alone, no tone from loud 750–2250 Hz audio tones (a 1750 Hz repeater access burst once showed as 250.3 Hz), 88.5 Hz still found under a 1750 Hz tone, and the tone clears when it stops.
-- DCS (digital squelch codes) is not decoded.
+- **DCS** (digital coded squelch) is decoded too: the 23-bit word (9 code bits, `001`, 11 Golay parity bits, sent least significant bit first at 134.4 bit/s) is read from the same 2 kS/s audio with a simple bit clock, and a code is reported once the identical word has come round three times, 23 bits apart. The panel shows e.g. "DCS: D023N (same as D047I)": every code received upside down is another code's normal word, and the two are the same signal. The word format follows common handheld radio firmware; as a check, the inverted pairs it gives are the well-known ones (023/047, 025/244, 026/464, 031/627).
+- **1750 Hz tone bursts** (the UK repeater access tone) are spotted in 20 ms blocks: at least 150 ms with most of the audio power at 1750 Hz. The panel shows the burst while it lasts, then the count and how long ago the last one was.
+- Tests: all 104 DCS codes read in 2 s with speech, normal and inverted; no DCS from speech, noise or CTCSS; no CTCSS reported while DCS is present (its bits have power at 67 Hz); no two codes' words are rotations of each other; 0.25 and 0.5 s bursts counted, an 80 ms blip and speech not.
+- In SDR++ (File source playing a synthetic NFM recording with DCS 023 and a 1750 Hz burst every 10 s):
+
+![NFM panel showing DCS and 1750 Hz bursts](nfm-dcs-screenshot.png)
+
+
+**Real-signal check (December 2026):** 5-minute recordings of 145.7 MHz (2 m repeaters), 433.2 MHz (70 cm) and 446.1 MHz (PMR446) had no voice traffic, so CTCSS, DCS and the 1750 Hz burst detector are so far checked only on synthetic audio, including inside SDR++.
+
+### Digital voice named by its frame sync (`signal_identifier`)
+
+DMR, P25 Phase 1, System Fusion and NXDN96 all send 4800 symbols/s, and dPMR and NXDN48 2400, so the symbol rate alone could only say "DMR / P25". The identifier now looks for each system's frame sync word in the FM discriminator: symbols averaged over the middle half of each symbol, at 8 timing phases, scaled to the outer level and hard-decided to ±1/±3, in either polarity.
+- Words: DMR (all 8), NXDN `CDF59` and dPMR (`57FF5F75D577`, `5FF77D`) as in `dmr_decoder`; P25 `5575F5FF77FF`; Fusion `D471C9634D`; D-STAR's voice sync `0x55 0x2D 0x16` (least significant bit first, 2-level, sign only).
+- Guards against chance matches: words of 20 or more symbols may have one wrong symbol, shorter ones none and must be seen twice; the 4-level words are only searched in signals whose symbols are 30–70% inner levels (a 2FSK signal is all outer levels, which most of these words are made of); D-STAR needs an exact 24-bit match, and no other system's word contains its pattern.
+- A sync label wins over the rules and the model (the model only comments), and DMR, NXDN and dPMR link to `dmr_decoder`. The old "YSF at 3600 Bd" rule was wrong (Fusion is 4800) and is gone.
+- Tests: each system's word at its real frame spacing is named correctly (DMR, P25, Fusion, NXDN48, dPMR, D-STAR); 60 passes of random 4FSK and GMSK without a sync word give no sync label.
+- On the real DMR recording (457 MHz) every pass that saw the signal now says "DMR", from its sync word, instead of "DMR / P25". The others are not yet seen on air.
+
+### Boxes on the waterfall (`signal_identifier`)
+
+The identifier used to label signals only on the spectrum above the waterfall. Now it also draws a box over the waterfall wherever each identified signal appeared, coloured by what can be done with it: orange has a decoder, green can be listened to, blue is other digital, grey is unsure. Each box carries a tag with the signal's type.
+
+![Boxes on the waterfall](waterfall-boxes-screenshot.png)
+
+- **Click a tag** to open the matching decoder, or to tune the Radio module with the right mode and bandwidth when there is no decoder. **Right click** for a menu: decode, listen, copy frequency. Hovering a tag shows its frequency, bandwidth, SNR and details. The tags on the spectrum work the same way. A click on a tag does not also move the VFO; clicks anywhere else on the waterfall tune as before.
+- **Where the boxes go:** the waterfall widget now counts the lines it adds (`waterfallLinesPushed`; one line is one pixel row). The identifier notes that count at the start and end of each capture, so a box covers the rows the capture came from, not the later moment the result arrived. A signal seen in consecutive passes gets one box from its first capture to its last. Each box also remembers the centre frequency, so rows drawn before a retune keep their boxes in the right place.
+- A new waterfall event, `onWaterfallRedraw`, fires after the waterfall image is drawn. `onFFTRedraw` fires before it, so anything drawn there would be covered.
+- Menu option: **Boxes on waterfall** (on by default).
+- Tests (`sigid_test`, "Waterfall boxes"): consecutive passes give one box, a gap starts a new one, a retune starts a new one, and boxes that have scrolled off are dropped. Checked in SDR++ with a test recording (`sigid_test --wav-tetra <folder>`) that has a TETRA base station all the time, a handset for 4.5 s and NFM voice for 3.5 s. The screenshot above is from that recording. Clicking the tags has not yet been tried by hand.
+
+### TETRA uplinks (`signal_identifier`)
+
+A TETRA base station (the downlink) transmits all the time. A handset (the uplink) transmits only in its own timeslot: one burst of 231 symbols (12.8 ms) in every 56.67 ms frame of 4 slots, or 2–3 slots back to back when sending data. The identifier now times every burst in the capture: how many there are, their median length and the median spacing between their starts (`burstCount`, `burstOnSec`, `burstPeriodSec`). Bursts that repeat every 56.7 ms (±1.5 ms), last 1–3 slots and sit in a 12–32 kHz channel are labelled **TETRA uplink**:
+
+- 95% when the burst is also π/4-DQPSK at 18 kBd in a TETRA band; less when only the timing matches.
+- The details give the burst length, how many slots it fills, and where the handset's base station probably is. Downlinks are 10 MHz up in the 380–470 MHz bands (UK Airwave: uplink 380–385, downlink 390–395 MHz), and 45 MHz up at 870–876 MHz.
+- DMR's TDMA bursts (27.5 ms every 60 ms) are told apart by their spacing. A handset in direct mode (DMO, talking handset to handset) uses the same timing, so it is labelled the same.
+- No decoder is offered: `tetra_decoder` decodes downlinks.
+- Not yet seen on air: 5 minutes at 379–381 MHz (the uplinks paired with the local base stations at 389.5–390.5 MHz) had no handset transmissions at all.
+
+Tests: 1-slot and 2-slot uplinks next to a continuous downlink, three times over, all labelled correctly. DMR-timed 4FSK bursts and π/4-DQPSK bursts every 60 ms gave no uplink labels in 6 passes. The real downlink recording at 390 MHz still gives TETRA for all its base stations, with no uplinks.
+
+### FM broadcast: why the band looked empty
+
+At full gain the dongle clipped 5–10% of its samples at 89–107 MHz, yet only two weak stations showed (90.9 and 93.1 MHz). The noise is impulsive and repeats at 100 Hz, twice the mains frequency, and falls away with frequency:
+
+| Frequency | Impulses/s | Kurtosis (3 = clean noise) |
+|---|---|---|
+| 99 MHz | 74 | 11.6 |
+| 145 MHz | 21 | 11.0 |
+| 153 MHz | 4 | 9.8 |
+| 435 MHz | 0 | 2.5 |
+
+That pattern is local mains-powered electronics (switch-mode power supplies, LED lights, dimmers and the like), together with an antenna that is weak at VHF. It needs the source found rather than a software fix: `C:\dev\rfwork\noisehunt.py` prints the impulse rate live, so things can be switched off one at a time while it runs.
 
 ### Identifier fixes from the second real-signal round
 
@@ -495,7 +554,7 @@ The NFM demodulator now passes its audio through a small block that measures the
 ### Second real-signal round (December 2026)
 
 - **FLEX:** 7 real pages in 15 minutes (see above).
-- **POCSAG:** the rebuilt decoder found no POCSAG at 458.55 or 458.85 MHz. Those turned out to be telemetry bursts (see above), not pagers, so POCSAG is still checked only on synthetic signals.
+- **POCSAG:** the rebuilt decoder found no POCSAG at 458.55 or 458.85 MHz. Those turned out to be telemetry bursts (see above), not pagers. A later recording found a real POCSAG network at 153.350 MHz (see the POCSAG section).
 - **382–385 MHz:** not transmitters.
   - Two steady carriers at 384.000 MHz (a multiple of 4.8 MHz: the dongle's own spur) and 384.016 MHz.
   - Broadband impulses on a 5 ms grid, flat across the whole 2.4 MHz at two different tunings, with a rate that changed from 40 to 2 a second within minutes. They also appeared at 153 MHz but not at 400 or 458 MHz on the same day. This is most likely local electrical interference.
