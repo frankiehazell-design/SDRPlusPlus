@@ -33,16 +33,26 @@ static float scene(int ch, int x, int y) {
     return (float)std::clamp(s, 0.02, 0.98);
 }
 
+// Telemetry wedge value for line y: frames start 37 lines into the recording; channel A is AVHRR 2, channel B is 4
+static const int TELEM_PHASE = 37;
+static float wedgeValue(int y, int ch) {
+    int w = (((y - TELEM_PHASE) % 128 + 128) % 128) / 8;
+    if (w < 8) { return (w + 1) / 8.0f; }
+    if (w == 8) { return 0.0f; }
+    if (w < 15) { return 0.4f + 0.03f * (w - 9); }   // thermistors, back scan
+    return ch == 0 ? 2 / 8.0f : 4 / 8.0f;            // channel ID
+}
+
 static std::vector<float> makeLine(int y) {
     std::vector<float> l(LINE_PX, 0.0f);
     for (int i = 0; i < 39; i++) { l[i] = (float)syncA()[i] * 0.95f; }
     for (int i = 39; i < 86; i++) { l[i] = (y % 120) < 2 ? 0.95f : 0.05f; }   // minute markers
     for (int x = 0; x < CH_WIDTH; x++) { l[CH_A_START + x] = scene(0, x, y); }
-    for (int i = 995; i < 1040; i++) { l[i] = ((y / 8) % 16) / 15.0f; }   // telemetry wedges
+    for (int i = 995; i < 1040; i++) { l[i] = wedgeValue(y, 0); }   // telemetry wedges
     for (int i = 0; i < 39; i++) { l[1040 + i] = (float)syncB()[i] * 0.95f; }
     for (int i = 1079; i < 1126; i++) { l[i] = (y % 120) < 2 ? 0.05f : 0.95f; }
     for (int x = 0; x < CH_WIDTH; x++) { l[CH_B_START + x] = scene(1, x, y); }
-    for (int i = 2035; i < 2080; i++) { l[i] = ((y / 8) % 16) / 15.0f; }
+    for (int i = 2035; i < 2080; i++) { l[i] = wedgeValue(y, 1); }
     return l;
 }
 
@@ -177,6 +187,69 @@ static void testAudioWav() {
     CHECK(matched >= 36, "audio wav lines matched %d", matched);
 }
 
+static void testTelemetry() {
+    // Lines straight from the scene with a non-linear, offset detector response
+    std::vector<std::vector<float>> lines;
+    for (int y = 0; y < 400; y++) {
+        auto l = makeLine(y);
+        for (auto& v : l) { v = 0.12f + 0.7f * v + 0.1f * v * v; }
+        lines.push_back(l);
+    }
+    Telemetry t = analyseTelemetry(lines);
+    CHECK(t.valid && t.phase == TELEM_PHASE + 0 && t.frames >= 2, "telemetry frame: valid %d phase %d frames %d score %.3f", t.valid, t.phase, t.frames, t.score);
+    CHECK(t.channelId[0] == 2 && t.channelId[1] == 4, "channel IDs %d %d", t.channelId[0], t.channelId[1]);
+    double err = 0;
+    int n = 0;
+    for (int y = 0; y < 400; y += 7) {
+        for (int x = 0; x < CH_WIDTH; x += 13) {
+            err = std::max(err, (double)std::fabs(calibrated(t, 0, lines[y][CH_A_START + x]) - scene(0, x, y)));
+            err = std::max(err, (double)std::fabs(calibrated(t, 1, lines[y][CH_B_START + x]) - scene(1, x, y)));
+            n++;
+        }
+    }
+    printf("  direct: phase %d, %d frames, score %.4f, channels %s / %s, max calibration error %.4f\n", t.phase, t.frames, t.score,
+           channelName(t.channelId[0]), channelName(t.channelId[1]), err);
+    CHECK(err < 0.01, "calibration error %.4f", err);
+
+    // Through the radio path: 300 lines at 20 dB
+    auto audio = aptAudio(300, IQ_RATE);
+    Decoded d = decodeIq(fmModulate(audio, 20));
+    Telemetry t2 = analyseTelemetry(d.lines);
+    CHECK(t2.valid && t2.channelId[0] == 2 && t2.channelId[1] == 4, "radio path telemetry: valid %d ids %d %d", t2.valid, t2.channelId[0], t2.channelId[1]);
+    // Decoded line i is scene line i + k for some small k: find k, then measure the calibrated error
+    double bestErr = 1e9;
+    for (int k = -2; k <= 6 && t2.valid; k++) {
+        double e = 0;
+        int m = 0;
+        for (size_t i = 10; i + 10 < d.lines.size(); i += 5) {
+            int y = (int)i + k;
+            if (y < 0 || y >= 300) { continue; }
+            for (int x = 20; x < CH_WIDTH - 20; x += 17) {
+                e += std::fabs(calibrated(t2, 0, d.lines[i][CH_A_START + x]) - scene(0, x, y));
+                m++;
+            }
+        }
+        if (m) { bestErr = std::min(bestErr, e / m); }
+    }
+    printf("  radio path: %zu lines, phase %d, score %.4f, mean calibrated error %.4f\n", d.lines.size(), t2.phase, t2.score, bestErr);
+    CHECK(bestErr < 0.04, "radio path calibrated error %.4f", bestErr);
+
+    // No telemetry in noise-only lines
+    std::vector<std::vector<float>> junk;
+    std::uniform_real_distribution<float> u(0, 1);
+    for (int y = 0; y < 300; y++) {
+        std::vector<float> l(LINE_PX);
+        for (auto& v : l) { v = u(rng); }
+        junk.push_back(l);
+    }
+    CHECK(!analyseTelemetry(junk).valid, "telemetry found in noise");
+    uint8_t rgb[3];
+    falseColour(0.05f, 0.2f, rgb);
+    CHECK(rgb[2] > rgb[0] && rgb[2] > rgb[1], "sea is blue");
+    falseColour(0.8f, 0.85f, rgb);
+    CHECK(rgb[0] > 200 && rgb[1] > 200 && rgb[2] > 200, "cold bright cloud is white");
+}
+
 static void testNoise() {
     std::vector<float> silence(48000 * 20, 0.0f);
     auto iq = fmModulate(silence, -20);   // noise only
@@ -242,6 +315,8 @@ int main(int argc, char** argv) {
     printf("audio WAV\n");
     testAudioWav();
     printf("noise\n");
+    printf("telemetry\n");
+    testTelemetry();
     testNoise();
     printf("png\n");
     testPng();

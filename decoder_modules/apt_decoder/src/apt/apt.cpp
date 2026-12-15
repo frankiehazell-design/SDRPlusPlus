@@ -249,14 +249,14 @@ namespace apt {
         return c;
     }
 
-    bool writePngGrey(const std::string& path, const std::vector<uint8_t>& px, int w, int h) {
+    static bool writePng(const std::string& path, const std::vector<uint8_t>& px, int w, int h, int ch) {
         initCrc();
         // Raw scanlines with filter byte 0
         std::vector<uint8_t> raw;
-        raw.reserve((size_t)(w + 1) * h);
+        raw.reserve((size_t)(w * ch + 1) * h);
         for (int y = 0; y < h; y++) {
             raw.push_back(0);
-            raw.insert(raw.end(), px.begin() + (size_t)y * w, px.begin() + (size_t)(y + 1) * w);
+            raw.insert(raw.end(), px.begin() + (size_t)y * w * ch, px.begin() + (size_t)(y + 1) * w * ch);
         }
         // zlib stream of stored deflate blocks
         std::vector<uint8_t> z = { 0x78, 0x01 };
@@ -296,12 +296,158 @@ namespace apt {
         const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
         fwrite(sig, 1, 8, f);
         std::vector<uint8_t> ihdr = { (uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w,
-                                      (uint8_t)(h >> 24), (uint8_t)(h >> 16), (uint8_t)(h >> 8), (uint8_t)h, 8, 0, 0, 0, 0 };
+                                      (uint8_t)(h >> 24), (uint8_t)(h >> 16), (uint8_t)(h >> 8), (uint8_t)h, 8, (uint8_t)(ch == 3 ? 2 : 0), 0, 0, 0 };
         chunk("IHDR", ihdr);
         chunk("IDAT", z);
         chunk("IEND", {});
         bool ok = ferror(f) == 0;
         fclose(f);
         return ok;
+    }
+
+    bool writePngGrey(const std::string& path, const std::vector<uint8_t>& px, int w, int h) { return writePng(path, px, w, h, 1); }
+    bool writePngRgb(const std::string& path, const std::vector<uint8_t>& rgb, int w, int h) { return writePng(path, rgb, w, h, 3); }
+
+    // ---- Telemetry and calibration ----
+    static float telemetryValue(const std::vector<float>& l, int ch) {
+        int x0 = (ch ? TELEMETRY_START_B : TELEMETRY_START_A) + 8;
+        double s = 0;
+        for (int x = 0; x < TELEMETRY_WIDTH - 16; x++) { s += l[x0 + x]; }
+        return (float)(s / (TELEMETRY_WIDTH - 16));
+    }
+
+    Telemetry analyseTelemetry(const std::vector<std::vector<float>>& lines) {
+        Telemetry best;
+        int n = (int)lines.size();
+        if (n < 128) { return best; }
+        std::vector<float> tv[2];
+        for (int ch = 0; ch < 2; ch++) {
+            for (const auto& l : lines) { tv[ch].push_back(telemetryValue(l, ch)); }
+        }
+        const float tmpl[9] = { 1, 2, 3, 4, 5, 6, 7, 8, 0 };
+        for (int phase = 0; phase < 128; phase++) {
+            Telemetry t;
+            t.phase = phase;
+            // Wedge 16 comes just before wedge 1, so a frame starting 8 lines before the phase is the first complete one
+            for (int start = phase; start + 128 <= n; start += 128) { t.frames++; }
+            if (t.frames == 0) { continue; }
+            float meanW[2][16];
+            for (int ch = 0; ch < 2; ch++) {
+                for (int w = 0; w < 16; w++) {
+                    // Median over the middle 6 lines of the wedge in every frame (robust to noise bursts and slips)
+                    std::vector<float> v;
+                    double mean = 0;
+                    int mn = 0;
+                    for (int start = phase; start + 128 <= n; start += 128) {
+                        for (int k = 0; k < 8; k++) {
+                            float x = tv[ch][start + 8 * w + k];
+                            mean += x;
+                            mn++;
+                            if (k >= 1 && k < 7) { v.push_back(x); }
+                        }
+                    }
+                    meanW[ch][w] = (float)(mean / mn);   // all 8 lines: only the exact phase gives clean steps
+                    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+                    t.wedge[ch][w] = v[v.size() / 2];
+                }
+            }
+            // Pearson correlation of wedges 1-9 (both channels) with the staircase
+            double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+            int m = 0;
+            for (int ch = 0; ch < 2; ch++) {
+                for (int w = 0; w < 9; w++) {
+                    double x = tmpl[w], y = meanW[ch][w];   // the mean drops when the phase is a line or two out
+                    sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+                    m++;
+                }
+            }
+            double cov = sxy - sx * sy / m, vx = sxx - sx * sx / m, vy = syy - sy * sy / m;
+            t.score = (vx > 0 && vy > 0) ? (float)(cov / std::sqrt(vx * vy)) : 0;
+            if (t.score > best.score) { best = t; }
+        }
+        // The staircase must rise monotonically in both channels
+        best.valid = best.score > 0.95f;
+        for (int ch = 0; ch < 2 && best.valid; ch++) {
+            for (int w = 1; w < 8; w++) {
+                if (best.wedge[ch][w] <= best.wedge[ch][w - 1]) { best.valid = false; }
+            }
+            if (best.wedge[ch][8] >= best.wedge[ch][0]) { best.valid = false; }
+        }
+        if (!best.valid) { return best; }
+        // Channel ID: wedge 16 matches one of wedges 1-6
+        for (int ch = 0; ch < 2; ch++) {
+            float id = best.wedge[ch][15], step = (best.wedge[ch][7] - best.wedge[ch][8]) / 8.0f;
+            int bestW = 0;
+            float bestD = 1e9f;
+            for (int w = 0; w < 6; w++) {
+                float d = std::fabs(id - best.wedge[ch][w]);
+                if (d < bestD) { bestD = d; bestW = w + 1; }
+            }
+            best.channelId[ch] = bestD < step * 0.4f ? bestW : 0;
+        }
+        return best;
+    }
+
+    float calibrated(const Telemetry& t, int ch, float raw) {
+        if (!t.valid) { return raw; }
+        // Points (raw, true): wedge 9 = 0, wedges 1-8 = k/8
+        float xs[9], ys[9];
+        xs[0] = t.wedge[ch][8];
+        ys[0] = 0;
+        for (int w = 0; w < 8; w++) {
+            xs[w + 1] = t.wedge[ch][w];
+            ys[w + 1] = (w + 1) / 8.0f;
+        }
+        int i = 0;
+        if (raw <= xs[1]) { i = 0; }
+        else if (raw >= xs[7]) { i = 7; }
+        else {
+            while (i < 7 && raw > xs[i + 1]) { i++; }
+        }
+        float v = ys[i] + (raw - xs[i]) * (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]);
+        return std::clamp(v, 0.0f, 1.0f);
+    }
+
+    const char* channelName(int id) {
+        switch (id) {
+        case 1: return "1 (visible)";
+        case 2: return "2 (near infrared)";
+        case 3: return "3A (infrared 1.6 um)";
+        case 4: return "4 (thermal infrared)";
+        case 5: return "5 (thermal infrared)";
+        case 6: return "3B (infrared 3.7 um)";
+        default: return "unknown";
+        }
+    }
+
+    static float smooth(float e0, float e1, float x) {
+        float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+        return t * t * (3 - 2 * t);
+    }
+
+    void falseColour(float vis, float ir, uint8_t rgb[3]) {
+        // Surface from the visible channel: dark = sea (blue), brighter = vegetation (green) then bare land (tan)
+        float r, g, b;
+        float sea = 1.0f - smooth(0.10f, 0.20f, vis);
+        float land = smooth(0.35f, 0.6f, vis);
+        float sr = 0.05f + 0.15f * vis, sg = 0.12f + 0.35f * vis, sb = 0.30f + 0.5f * vis;   // sea
+        float gr = 0.20f + 0.5f * vis, gg = 0.35f + 0.4f * vis, gb = 0.12f + 0.2f * vis;    // vegetation
+        float lr = 0.55f + 0.35f * vis, lg = 0.45f + 0.3f * vis, lb = 0.30f + 0.2f * vis;   // bare land
+        r = gr + (lr - gr) * land;
+        g = gg + (lg - gg) * land;
+        b = gb + (lb - gb) * land;
+        r += (sr - r) * sea;
+        g += (sg - g) * sea;
+        b += (sb - b) * sea;
+        // Cloud: cold (bright in the infrared) and bright in the visible; the coldest tops get a blue tint
+        float cloud = smooth(0.45f, 0.75f, ir) * smooth(0.25f, 0.55f, vis);
+        float white = 0.6f + 0.4f * vis;
+        float tint = smooth(0.8f, 0.95f, ir) * 0.12f;
+        r += (white - tint - r) * cloud;
+        g += (white - g) * cloud;
+        b += (std::min(1.0f, white + tint) - b) * cloud;
+        rgb[0] = (uint8_t)std::clamp(r * 255.0f, 0.0f, 255.0f);
+        rgb[1] = (uint8_t)std::clamp(g * 255.0f, 0.0f, 255.0f);
+        rgb[2] = (uint8_t)std::clamp(b * 255.0f, 0.0f, 255.0f);
     }
 }

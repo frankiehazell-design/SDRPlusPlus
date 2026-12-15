@@ -47,6 +47,7 @@ public:
         if (c.contains("showWindow")) { showWindow = c["showWindow"]; }
         if (c.contains("view")) { view = c["view"]; }
         if (c.contains("rotate")) { rotate = c["rotate"]; }
+        if (c.contains("calibrate")) { calibrate = c["calibrate"]; }
         if (c.contains("wavPath")) {
             std::string p = c["wavPath"];
             snprintf(wavPath, sizeof(wavPath), "%s", p.c_str());
@@ -117,12 +118,35 @@ private:
         c["showWindow"] = showWindow;
         c["view"] = view;
         c["rotate"] = rotate;
+        c["calibrate"] = calibrate;
         c["wavPath"] = std::string(wavPath);
         config.release(true);
     }
 
-    // Black and white points from the picture areas (0.5% and 99.5% of pixel values)
+    // Telemetry wedges: recomputed as lines arrive (caller holds mtx)
+    void refreshTelemetry() {
+        if (lines.size() == telemLines) { return; }
+        if (lines.size() < telemLines || lines.size() - telemLines >= 32 || !telem.valid) {
+            telem = apt::analyseTelemetry(lines);
+            telemLines = lines.size();
+        }
+    }
+
+    bool useCal() const { return calibrate && telem.valid; }
+
+    float value(const std::vector<float>& l, int x) const {
+        if (!useCal()) { return l[x]; }
+        int ch = x >= apt::LINE_PX / 2 ? 1 : 0;
+        return apt::calibrated(telem, ch, l[x]);
+    }
+
+    // Black and white points from the picture areas (0.5% and 99.5% of pixel values); 0..1 when calibrated
     void levels(float& lo, float& hi) {
+        if (useCal()) {
+            lo = 0;
+            hi = 1;
+            return;
+        }
         std::vector<float> v;
         size_t step = std::max<size_t>(1, lines.size() / 200);
         for (size_t y = 0; y < lines.size(); y += step) {
@@ -144,34 +168,46 @@ private:
 
     void viewRange(int& x0, int& w) {
         if (view == 1) { x0 = apt::CH_A_START; w = apt::CH_WIDTH; }
-        else if (view == 2) { x0 = apt::CH_B_START; w = apt::CH_WIDTH; }
+        else if (view == 2 || view == 3) { x0 = view == 2 ? apt::CH_B_START : apt::CH_A_START; w = apt::CH_WIDTH; }
         else { x0 = 0; w = apt::LINE_PX; }
     }
 
-    // Greyscale pixels of the current view (caller holds mtx)
+    // RGB pixels of the current view (caller holds mtx)
     std::vector<uint8_t> render(int& w, int& h) {
+        refreshTelemetry();
         int x0;
         viewRange(x0, w);
         h = (int)lines.size();
         float lo, hi;
         levels(lo, hi);
-        std::vector<uint8_t> g((size_t)w * h);
+        std::vector<uint8_t> rgb((size_t)w * h * 3);
         for (int y = 0; y < h; y++) {
             const auto& l = lines[rotate ? h - 1 - y : y];
             for (int x = 0; x < w; x++) {
-                float v = (l[x0 + (rotate ? w - 1 - x : x)] - lo) / (hi - lo);
-                g[(size_t)y * w + x] = (uint8_t)std::clamp(v * 255.0f, 0.0f, 255.0f);
+                int sx = rotate ? w - 1 - x : x;
+                uint8_t* o = &rgb[((size_t)y * w + x) * 3];
+                if (view == 3) {
+                    float vis = std::clamp((value(l, apt::CH_A_START + sx) - lo) / (hi - lo), 0.0f, 1.0f);
+                    float ir = std::clamp((value(l, apt::CH_B_START + sx) - lo) / (hi - lo), 0.0f, 1.0f);
+                    apt::falseColour(vis, ir, o);
+                }
+                else {
+                    float v = (value(l, x0 + sx) - lo) / (hi - lo);
+                    o[0] = o[1] = o[2] = (uint8_t)std::clamp(v * 255.0f, 0.0f, 255.0f);
+                }
             }
         }
-        return g;
+        return rgb;
     }
 
     void updateTexture() {
         int w, h;
-        std::vector<uint8_t> g = render(w, h);
+        std::vector<uint8_t> c = render(w, h);
         rgba.resize((size_t)w * h * 4);
-        for (size_t i = 0; i < g.size(); i++) {
-            rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = g[i];
+        for (size_t i = 0; i < (size_t)w * h; i++) {
+            rgba[i * 4] = c[i * 3];
+            rgba[i * 4 + 1] = c[i * 3 + 1];
+            rgba[i * 4 + 2] = c[i * 3 + 2];
             rgba[i * 4 + 3] = 255;
         }
         if (!texture) { glGenTextures(1, &texture); }
@@ -183,7 +219,6 @@ private:
         texW = w;
         texH = h;
     }
-
     void savePng() {
         std::lock_guard<std::mutex> lck(mtx);
         if (lines.empty()) {
@@ -191,7 +226,7 @@ private:
             return;
         }
         int w, h;
-        auto g = render(w, h);
+        auto c = render(w, h);
         std::string dir = (std::string)core::args["root"] + "/apt";
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
@@ -205,7 +240,14 @@ private:
         char fn[64];
         strftime(fn, sizeof(fn), "/apt_%Y%m%d_%H%M%S.png", &lt);
         std::string path = dir + fn;
-        status = apt::writePngGrey(path, g, w, h) ? "Saved " + path : "Could not write " + path;
+        bool ok;
+        if (view == 3) { ok = apt::writePngRgb(path, c, w, h); }
+        else {
+            std::vector<uint8_t> g((size_t)w * h);
+            for (size_t i = 0; i < g.size(); i++) { g[i] = c[i * 3]; }
+            ok = apt::writePngGrey(path, g, w, h);
+        }
+        status = ok ? "Saved " + path : "Could not write " + path;
         flog::info("APT: {}", status);
     }
 
@@ -215,6 +257,8 @@ private:
         {
             std::lock_guard<std::mutex> lck(mtx);
             lines.clear();
+            telem = apt::Telemetry();
+            telemLines = 0;
             dirty = true;
         }
         fileBusy = true;
@@ -249,7 +293,7 @@ private:
         if (ImGui::Checkbox(CONCAT("Show image##apt_show_", _this->name), &_this->showWindow)) { _this->save(); }
         ImGui::LeftLabel("View");
         ImGui::FillWidth();
-        if (ImGui::Combo(CONCAT("##apt_view_", _this->name), &_this->view, "Both channels\0Channel A (visible)\0Channel B (infrared)\0")) {
+        if (ImGui::Combo(CONCAT("##apt_view_", _this->name), &_this->view, "Both channels\0Channel A\0Channel B\0False colour (A + B)\0")) {
             _this->dirty = true;
             _this->save();
         }
@@ -257,11 +301,26 @@ private:
             _this->dirty = true;
             _this->save();
         }
+        if (ImGui::Checkbox(CONCAT("Calibrate with telemetry wedges##apt_cal_", _this->name), &_this->calibrate)) {
+            _this->dirty = true;
+            _this->save();
+        }
+        {
+            std::lock_guard<std::mutex> lck(_this->mtx);
+            if (_this->telem.valid) {
+                ImGui::TextDisabled("A: AVHRR %s", apt::channelName(_this->telem.channelId[0]));
+                ImGui::TextDisabled("B: AVHRR %s", apt::channelName(_this->telem.channelId[1]));
+            }
+            else { ImGui::TextDisabled("Telemetry: needs about 2 minutes of clean lines"); }
+        }
+        if (_this->view == 3) { ImGui::TextDisabled("False colour needs a daytime pass (A visible, B infrared)."); }
         if (ImGui::Button(CONCAT("Save PNG##apt_save_", _this->name), ImVec2(w / 2 - 4, 0))) { _this->savePng(); }
         ImGui::SameLine();
         if (ImGui::Button(CONCAT("Clear##apt_clear_", _this->name), ImVec2(w / 2 - 4, 0))) {
             std::lock_guard<std::mutex> lck(_this->mtx);
             _this->lines.clear();
+            _this->telem = apt::Telemetry();
+            _this->telemLines = 0;
             _this->dirty = true;
         }
         ImGui::TextUnformatted("Audio WAV (FM-demodulated APT)");
@@ -339,6 +398,9 @@ private:
     bool showWindow = true;
     int view = 0;
     bool rotate = false;
+    bool calibrate = true;
+    apt::Telemetry telem;
+    size_t telemLines = 0;
 };
 
 MOD_EXPORT void _INIT_() {
