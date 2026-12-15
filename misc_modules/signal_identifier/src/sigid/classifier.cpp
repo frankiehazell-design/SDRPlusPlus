@@ -1,4 +1,5 @@
 #include "sigid.h"
+#include "learned.h"
 #include <cstdio>
 
 namespace sigid {
@@ -45,7 +46,7 @@ namespace sigid {
         bool ismBand(double hz) { return inMHz(hz, 433.05, 434.79) || inMHz(hz, 868.0, 870.0) || inMHz(hz, 314.9, 315.1); }
     }
 
-    Classification classify(const Features& f, double fHz) {
+    static Classification classifyRules(const Features& f, double fHz) {
         const double bw = f.bandwidthHz;
         const std::string bwS = fmtBw(bw);
         Classification c;
@@ -147,5 +148,70 @@ namespace sigid {
             return make("SSB voice (likely)", "no carrier, " + bwS, 0.4f, "radio:USB");
         }
         return make("Unknown", "noise-like, " + bwS, 0.2f);
+    }
+    // Modulation families each rule label is consistent with (empty: no opinion)
+    static std::vector<int> ruleFamilies(const std::string& label) {
+        auto has = [&](const char* s) { return label.find(s) != std::string::npos; };
+        if (has("ACARS") || has("AM")) { return { FAM_AM }; }
+        if (has("Carrier")) { return { FAM_CW }; }
+        if (has("WFM")) { return { FAM_WFM }; }
+        if (has("AIS") || has("Radiosonde") || has("2FSK / GMSK")) { return { FAM_GMSK, FAM_FSK2 }; }
+        if (has("DMR") || has("NXDN") || has("YSF") || has("4FSK")) { return { FAM_FSK4 }; }
+        if (has("POCSAG") || has("FLEX") || has("FSK digital")) { return { FAM_FSK2, FAM_GMSK }; }
+        if (has("APT") || has("APRS") || has("NFM") || label == "FM") { return { FAM_NFM, FAM_WFM }; }
+        if (has("TETRA") || has("pi/4")) { return { FAM_PI4DQPSK }; }
+        if (has("QPSK")) { return { FAM_QPSK }; }
+        if (has("Linear digital")) { return { FAM_PI4DQPSK, FAM_QPSK }; }
+        if (has("SSB")) { return { FAM_SSB }; }
+        if (has("ISM")) { return { FAM_OOK, FAM_FSK2, FAM_GMSK }; }
+        return {};
+    }
+
+    static Classification fromFamily(int fam, const Features& f, float prob) {
+        char rate[32] = "";
+        if (f.symbolRate > 0) { snprintf(rate, sizeof(rate), ", %s", fmtRate(f.symbolRate).c_str()); }
+        std::string d = std::string("learned classifier") + rate + ", " + fmtBw(f.bandwidthHz);
+        float conf = std::min(0.6f, prob * 0.6f);
+        switch (fam) {
+        case FAM_CW: return make("Carrier / CW", d, conf);
+        case FAM_AM: return make("AM", d, conf, "radio:AM");
+        case FAM_NFM: return make("NFM voice", d, conf, "radio:NFM");
+        case FAM_WFM: return make("WFM", d, conf, "radio:WFM");
+        case FAM_FSK2: return make("2FSK digital", d, conf);
+        case FAM_FSK4: return make("4FSK digital", d, conf, "dmr_decoder");
+        case FAM_GMSK: return make("GMSK digital", d, conf);
+        case FAM_PI4DQPSK: return make("pi/4-DQPSK digital", d, conf);
+        case FAM_QPSK: return make("QPSK digital", d, conf);
+        case FAM_SSB: return make("SSB voice", d, conf, "radio:USB");
+        case FAM_OOK: return make("OOK bursts", d, conf, "ism_decoder");
+        default: return make("Unknown", d, 0.2f);
+        }
+    }
+
+    Classification classify(Features& f, double fHz) {
+        Classification c = classifyRules(f, fHz);
+        if (f.envelopeCvNoise <= 0.0f) { return c; }   // not analysed (wideband): nothing for the model to look at
+        Prediction p = predictFamily(f);
+        if (!p.available) { return c; }
+        f.learnedFamily = p.family;
+        f.learnedProb = p.prob;
+        auto fams = ruleFamilies(c.label);
+        bool agrees = std::find(fams.begin(), fams.end(), p.family) != fams.end();
+        char note[48];
+        snprintf(note, sizeof(note), "  [model: %s %.0f%%]", familyName(p.family), p.prob * 100.0f);
+        if (fams.empty() || (c.confidence < 0.45f && !agrees)) {
+            // The rules had no specific answer: use the model's when it is sure enough
+            if (p.prob >= 0.7f) {
+                Classification m = fromFamily(p.family, f, p.prob);
+                m.details += "  (rules: " + c.label + ")";
+                return m;
+            }
+            c.details += note;
+            return c;
+        }
+        if (agrees) { c.confidence = std::min(1.0f, c.confidence + 0.1f * p.prob); }
+        else if (p.prob > 0.9f) { c.confidence *= 0.75f; }
+        c.details += note;
+        return c;
     }
 }

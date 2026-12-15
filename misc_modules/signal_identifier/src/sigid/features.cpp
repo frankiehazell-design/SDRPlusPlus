@@ -190,8 +190,27 @@ namespace sigid {
                 if (i >= 0 && i < (long)nfft) { car += psd[i]; }
             }
             f.carrierRatio = (float)(car / (total + 1e-30));
+            double lg = 0.0, ar = 0.0;
+            int m = 0;
+            for (long i = c - half; i <= c + half; i++) {
+                if (i >= 0 && i < (long)nfft) {
+                    lg += std::log(psd[i] + 1e-30);
+                    ar += psd[i];
+                    m++;
+                }
+            }
+            if (m > 0 && ar > 0) { f.spectralFlatness = (float)(std::exp(lg / m) / (ar / m)); }
         }
-
+        {
+            double p1 = 0.0, p2 = 0.0;
+            for (size_t k = 0; k < n; k++) {
+                p1 += pow2[k];
+                p2 += (double)pow2[k] * pow2[k];
+            }
+            p1 /= n;
+            p2 /= n;
+            f.envKurtosis = (float)(p2 / (p1 * p1 + 1e-30));
+        }
         // Instantaneous frequency (Hz)
         std::vector<float> fi(n - 1);
         double fiSum2 = 0.0;
@@ -200,7 +219,12 @@ namespace sigid {
             fiSum2 += (double)fi[k - 1] * fi[k - 1];
         }
         f.fmDeviationHz = (float)std::sqrt(fiSum2 / fi.size());
-
+        {
+            double m2 = fiSum2 / fi.size(), m4 = 0.0;
+            for (float v : fi) { m4 += (double)v * v * v * v; }
+            m4 /= fi.size();
+            f.freqKurtosis = (float)(m4 / (m2 * m2 + 1e-30));
+        }
         // Symbol rate: spectral lines in |x|^2 (linear modulations) and in the
         // magnitude of the discriminator's derivative (FSK transitions)
         double maxRs = std::min(1.2 * det.bandwidthHz, 0.45 * fs);

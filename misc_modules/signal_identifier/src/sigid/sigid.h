@@ -43,6 +43,13 @@ namespace sigid {
         bool acarsTones = false;      // AM audio with MSK lines at 2400 and 4800 Hz
         bool stereoPilot = false;     // 19 kHz pilot in the FM discriminator
         float fmDeviationHz = 0.0f;   // RMS instantaneous frequency
+        // Extra statistics used by the learned classifier
+        float envKurtosis = 0.0f;     // E[p^2]/E[p]^2 of the instantaneous power: 1 constant, 2 Gaussian, higher for bursts/OOK
+        float freqKurtosis = 0.0f;    // E[f^4]/E[f^2]^2 of the instantaneous frequency: ~1 for 2FSK, ~3 for speech/noise
+        float spectralFlatness = 0.0f;// geometric / arithmetic mean of the in-band spectrum (1 = flat)
+        // Learned classifier output (filled by classify)
+        int learnedFamily = -1;
+        float learnedProb = 0.0f;
     };
 
     Features extractFeatures(const std::vector<cf>& ch, double fs, const Detection& det);
@@ -56,7 +63,7 @@ namespace sigid {
         float confidence = 0.0f;
     };
 
-    Classification classify(const Features& f, double absFreqHz);
+    Classification classify(Features& f, double absFreqHz);
 
     // ---- Analyzer with tracking ---------------------------------------------
 

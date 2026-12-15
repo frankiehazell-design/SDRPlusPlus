@@ -234,6 +234,23 @@ HackRF IQ --> FFT (shared with waterfall) --> channel detector --> per-channel V
 
 ![APT decoder](apt-decoder-screenshot.png)
 
+### Gap-filling update (December 2026)
+
+- **NXDN call IDs.** `dmr_decoder/src/dmr/nxdn.cpp` adds the NXDN channel coding: PN9 descrambling, the K=5 rate-1/2 convolutional code (generators 0x19/0x17, four tail bits) with a hard-decision Viterbi, the SACCH (12/10 puncture, 5x12 interleave, CRC-6) and FACCH1 (4/3 puncture, 9x16 interleave, CRC-12) paths, and the layer-3 VCALL/TX_REL messages. Traffic-channel frames now report source and destination unit IDs, group or private, emergency and cipher type (scrambler/DES/AES flagged, never decrypted). A call heard only in the SACCH superframe (late entry) is believed once two superframes agree, because CRC-6 alone passes about 1 random segment in 64. Interleaver tables, polynomials and CRC registers follow the open DSD-FME decoder; they are checked only against our own encoder so far, not a real NXDN radio.
+- **FSK sensors.** `ism_decoder/src/ism/fsk.cpp` runs beside the OOK detector: power-gated bursts, FM discriminator, tone slicing at the 10/90% points, bit period from the shortest common run, then the `AA..2DD4` sync. Formats: Fine Offset WH31E/WH31B (CRC-8 0x31 + sum; checked against a published message), LaCrosse TX29/TX35 IT+ (layout from memory: unverified), Bresser 5-in-1 (inverted copy) and 6-in-1 (LFSR-16 digest + sum). Tests: 20/20 WH31E at 9 dB, 10/20 at 6 dB, no readings from noise or OOK carriers.
+- **RS41 weather data.** `radiosonde_decoder/src/sonde/ptu.cpp` collects the 51 calibration fragments (CRC-checked), then turns the PTU counts into temperature (reference-resistor ratio and calibration polynomial), humidity (capacitance, pressure and sensor-temperature corrections, Hyland-Wexler saturation ratio) and pressure (RS41-SGP sensor, otherwise the standard atmosphere at the GPS altitude, labelled as estimated). Formulas follow the open rs1729 decoder; the test uses synthetic calibration, so real-sonde accuracy is still to be confirmed.
+- **APT calibration and false colour.** The decoder finds the 128-line telemetry frame (wedges 1-9 correlated against the staircase), maps each channel through the wedge staircase (piecewise linear, removes detector non-linearity), names the AVHRR channel from wedge 16, and offers a "False colour (A + B)" view and colour PNG. Test: calibration error 0.0005 directly and 0.004 through the radio path.
+
+### Learned classifier
+
+`signal_identifier/src/sigid/learned.cpp` is a small neural network (19 measurements, 32 tanh hidden units, 11 outputs) that names the modulation family: CW, AM, NFM, WFM, 2FSK, 4FSK, GMSK, pi/4-DQPSK, QPSK, SSB, OOK. Three measurements were added for it (envelope kurtosis, frequency kurtosis, spectral flatness). `test/sigid_train.cpp` generates randomised signals of each family (baud rate, deviation, filter roll-off, level, offset), runs them through the real Analyzer and writes `model_weights.h`. Retrain with:
+
+```
+sigid_train 400 src\sigid\model_weights.h
+```
+
+Held-out accuracy is 99.9% and 97.4% on weaker signals with an unseen seed, but all of it is synthetic: expect lower figures on real signals until it is retrained with recordings. The rules still choose the protocol (frequency, symbol rate); the model adds "[model: 4FSK 97%]" to the details, raises confidence when it agrees, lowers it when it strongly disagrees, and labels signals the rules could not (for example "QPSK digital", "SSB voice", "OOK bursts").
+
 ## Legal note
 
 Spotting and labelling signal types is generally fine. Decoding the **contents** of some services (TETRA in particular, and in some countries ACARS too) can be illegal to listen to, record or pass on without authorisation, depending on the country. Check the rules where you live before using the decoders on live traffic.
