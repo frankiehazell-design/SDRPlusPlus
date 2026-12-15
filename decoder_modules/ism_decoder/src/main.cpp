@@ -15,6 +15,7 @@
 #include <map>
 #include <mutex>
 #include "ism/devices.h"
+#include "ism/fsk.h"
 #include "ism/pulse.h"
 
 // windows.h (pulled in by SDR++ headers) defines min/max macros that break std::min/std::max
@@ -29,7 +30,7 @@
 
 SDRPP_MOD_INFO{
     /* Name:            */ "ism_decoder",
-    /* Description:     */ "433/868 MHz OOK sensor and remote decoder with a pulse analyser",
+    /* Description:     */ "433/868 MHz OOK and FSK sensor and remote decoder with a pulse analyser",
     /* Author:          */ "frankiehazell-design",
     /* Version:         */ 0, 1, 0,
     /* Max instances    */ 1
@@ -51,6 +52,8 @@ public:
 
         det.thresholdDb = thresholdDb;
         det.onPacket = [this](const ism::Packet& p) { handlePacket(p); };
+        fsk.thresholdDb = thresholdDb;
+        fsk.onBurst = [this](const ism::FskBurst& b) { handleFsk(b); };
         fftRedrawHandler.ctx = this;
         fftRedrawHandler.handler = fftRedraw;
         gui::waterfall.onFFTRedraw.bindHandler(&fftRedrawHandler);
@@ -73,6 +76,7 @@ public:
                                             200000, ism::SAMPLE_RATE, 200000, 200000, true);
         vfo->setSnapInterval(10000);
         det.reset();
+        fsk.reset();
         sink.init(vfo->output, dataHandler, this);
         sink.start();
         enabled = true;
@@ -125,13 +129,30 @@ private:
     static void dataHandler(dsp::complex_t* data, int count, void* ctx) {
         IsmDecoderModule* _this = (IsmDecoderModule*)ctx;
         _this->det.process((const std::complex<float>*)data, count);
+        _this->fsk.process((const std::complex<float>*)data, count);
+    }
+
+    void handleFsk(const ism::FskBurst& b) {
+        ism::Analysis a;
+        a.coding = ism::Coding::FSK;
+        a.shortUs = b.bitUs;
+        a.gapShortUs = (int)std::lround(b.deviationHz / 1000.0);   // shown as the deviation in kHz
+        ism::Bits row;
+        row.b = b.bits;
+        a.rows.push_back(row);
+        record(a, ism::decodeFskDevices(b), b.freqOffsetHz, b.snrDb);
     }
 
     void handlePacket(const ism::Packet& p) {
-        packets++;
         auto a = ism::analyse(p);
-        auto readings = ism::decodeDevices(a);
-        double f = (gui::waterfall.getCenterFrequency() + sigpath::vfoManager.getOffset(name) + p.freqOffsetHz) / 1e6;
+        record(a, ism::decodeDevices(a), p.freqOffsetHz, p.snrDb);
+    }
+
+    void record(const ism::Analysis& a, const std::vector<ism::Reading>& readings, double offsetHz, double snrDb) {
+        packets++;
+        ism::Packet p;
+        p.snrDb = snrDb;
+        double f = (gui::waterfall.getCenterFrequency() + sigpath::vfoManager.getOffset(name) + offsetHz) / 1e6;
         std::lock_guard<std::mutex> lck(mtx);
         std::string dec;
         for (const auto& r : readings) {
@@ -174,6 +195,7 @@ private:
         ImGui::FillWidth();
         if (ImGui::SliderFloat(CONCAT("##ism_thr_", _this->name), &_this->thresholdDb, 3.0f, 20.0f, "%.0f")) {
             _this->det.thresholdDb = _this->thresholdDb;
+            _this->fsk.thresholdDb = _this->thresholdDb;
             _this->save();
         }
         ImGui::Text("Noise floor: %.1f dB", _this->det.noiseDb());
@@ -185,7 +207,7 @@ private:
             _this->log.clear();
             _this->sensors.clear();
         }
-        ImGui::TextDisabled("OOK only for now (no FSK sensors).");
+        ImGui::TextDisabled("OOK: Nexus, Prologue, EV1527. FSK (868 MHz): Fine Offset WH31E, LaCrosse TX29/TX35, Bresser 5-in-1/6-in-1.");
         if (!_this->enabled) { style::endDisabled(); }
     }
 
@@ -297,6 +319,7 @@ private:
                 if (a.coding == ism::Coding::PWM) { ImGui::Text("PWM %d/%d us", a.shortUs, a.longUs); }
                 else if (a.coding == ism::Coding::PPM) { ImGui::Text("PPM %d us, gaps %d/%d", a.shortUs, a.gapShortUs, a.gapLongUs); }
                 else if (a.coding == ism::Coding::Manchester) { ImGui::Text("Manchester ~%d us", (a.shortUs + a.gapShortUs) / 2); }
+                else if (a.coding == ism::Coding::FSK) { ImGui::Text("FSK %d us, +-%d kHz", a.shortUs, a.gapShortUs); }
                 else { ImGui::TextDisabled("unknown"); }
                 ImGui::TableSetColumnIndex(4);
                 if (l.decoded.empty()) { ImGui::TextDisabled("unknown"); }
@@ -319,6 +342,7 @@ private:
     VFOManager::VFO* vfo = NULL;
     dsp::sink::Handler<dsp::complex_t> sink;
     ism::OokDetector det;
+    ism::FskDetector fsk;
     EventHandler<ImGui::WaterFall::FFTRedrawArgs> fftRedrawHandler;
 
     std::mutex mtx;

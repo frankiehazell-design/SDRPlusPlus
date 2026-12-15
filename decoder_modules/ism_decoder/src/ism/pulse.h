@@ -45,7 +45,7 @@ namespace ism {
         int phaseN = 0;
     };
 
-    enum class Coding { Unknown, PWM, PPM, Manchester };
+    enum class Coding { Unknown, PWM, PPM, Manchester, FSK };
     const char* codingName(Coding c);
 
     struct Bits {

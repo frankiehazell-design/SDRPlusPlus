@@ -101,6 +101,7 @@ namespace ism {
         case Coding::PWM: return "PWM";
         case Coding::PPM: return "PPM";
         case Coding::Manchester: return "Manchester";
+        case Coding::FSK: return "FSK";
         default: return "unknown";
         }
     }
