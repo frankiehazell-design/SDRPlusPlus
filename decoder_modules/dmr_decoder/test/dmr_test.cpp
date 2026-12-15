@@ -3,6 +3,7 @@
 #include "dmr/coding.h"
 #include "dmr/fsk4.h"
 #include "dmr/receiver.h"
+#include "dmr/nxdn.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -152,20 +153,58 @@ struct BsStream {
 };
 
 // ---------------- NXDN frames ----------------
-static void nxdnFrame(std::vector<int>& sym, int lich7) {
+// sacch26 / facchA / facchB: optional 26-bit SACCH and 80-bit FACCH1 messages (nullptr = random voice bits)
+static void nxdnFrame(std::vector<int>& sym, int lich7, const uint8_t* sacch26 = nullptr, const uint8_t* facchA = nullptr,
+                      const uint8_t* facchB = nullptr) {
     // FSW
     for (int s : hexToSymbols("CDF59")) { sym.push_back(s); }
     int par = ((lich7 >> 6) ^ (lich7 >> 5) ^ (lich7 >> 4) ^ (lich7 >> 3)) & 1;
     int lich = (lich7 << 1) | par;
-    int lfsr = 0xE4;
-    for (int i = 0; i < 182; i++) {
-        int pn = lfsr & 1;
-        int fb = ((lfsr >> 4) ^ lfsr) & 1;
-        lfsr = (lfsr >> 1) | (fb << 8);
-        int d = (i < 8) ? ((((lich >> (7 - i)) & 1) << 1) | 1) : (int)(rng() & 3);
-        if (pn) { d ^= 2; }
-        sym.push_back(dibitToSym(d));
+    uint8_t bits[364];
+    for (int i = 0; i < 364; i++) { bits[i] = (uint8_t)(rng() & 1); }
+    for (int i = 0; i < 8; i++) {
+        bits[2 * i] = (uint8_t)((lich >> (7 - i)) & 1);
+        bits[2 * i + 1] = 1;
     }
+    if (sacch26) { nxdn::sacchEncode(sacch26, bits + 16); }
+    if (facchA) { nxdn::facch1Encode(facchA, bits + 76); }
+    if (facchB) { nxdn::facch1Encode(facchB, bits + 220); }
+    uint8_t d[182];
+    for (int i = 0; i < 182; i++) { d[i] = (uint8_t)((bits[2 * i] << 1) | bits[2 * i + 1]); }
+    nxdn::scramble(d, 182);
+    for (int i = 0; i < 182; i++) { sym.push_back(dibitToSym(d[i])); }
+}
+
+// Layer-3 voice call message (VCALL 0x01) or release (TX_REL 0x08)
+static void nxdnCallMsg(uint8_t* m, int nBits, int type, uint32_t src, uint32_t dst, bool group, int cipher, bool emergency) {
+    memset(m, 0, nBits);
+    nxdn::putBits(m, 2, 6, type);
+    nxdn::putBits(m, 8, 8, emergency ? 0x80 : 0);
+    nxdn::putBits(m, 16, 3, group ? 1 : 4);
+    nxdn::putBits(m, 24, 16, src);
+    nxdn::putBits(m, 40, 16, dst);
+    if (type == 0x01) { nxdn::putBits(m, 56, 2, cipher); }
+}
+
+// A call on an NXDN traffic channel: FACCH1 set-up (optional), voice frames with the call in the SACCH superframe, release
+static void nxdnCall(std::vector<int>& sym, uint32_t src, uint32_t dst, bool group, int cipher, bool facchSetup) {
+    int lichVoice = (1 << 5) | (2 << 3) | (0 << 1) | 1;   // RTCH, SACCH superframe, outbound
+    uint8_t vcall[80], rel[80];
+    nxdnCallMsg(vcall, 80, 0x01, src, dst, group, cipher, false);
+    nxdnCallMsg(rel, 80, 0x08, src, dst, group, 0, false);
+    if (facchSetup) {
+        for (int f = 0; f < 2; f++) { nxdnFrame(sym, lichVoice, nullptr, vcall, vcall); }
+    }
+    for (int sf = 0; sf < 2; sf++) {
+        for (int seg = 0; seg < 4; seg++) {
+            uint8_t s[26];
+            nxdn::putBits(s, 0, 2, 3 - seg);
+            nxdn::putBits(s, 2, 6, 5);   // RAN
+            memcpy(s + 8, vcall + 18 * seg, 18);
+            nxdnFrame(sym, lichVoice, s);
+        }
+    }
+    nxdnFrame(sym, lichVoice, nullptr, rel, rel);
 }
 
 // ---------------- dPMR frames ----------------
@@ -427,6 +466,63 @@ static void testNxdn() {
     }
 }
 
+static void testNxdnCoding() {
+    int ok = 0, okF = 0;
+    for (int t = 0; t < 200; t++) {
+        uint8_t in[26], ch[60], out[26];
+        for (auto& b : in) { b = (uint8_t)(rng() & 1); }
+        nxdn::sacchEncode(in, ch);
+        for (int e = 0; e < 3; e++) { ch[rng() % 60] ^= 1; }
+        if (nxdn::sacchDecode(ch, out) && memcmp(in, out, 26) == 0) { ok++; }
+        uint8_t fin[80], fch[144], fout[80];
+        for (auto& b : fin) { b = (uint8_t)(rng() & 1); }
+        nxdn::facch1Encode(fin, fch);
+        for (int e = 0; e < 3; e++) { fch[rng() % 144] ^= 1; }
+        if (nxdn::facch1Decode(fch, fout) && memcmp(fin, fout, 80) == 0) { okF++; }
+    }
+    printf("  SACCH with 3 bit errors: %d/200, FACCH1 with 3 bit errors: %d/200\n", ok, okF);
+    CHECK(ok >= 185 && okF >= 180, "NXDN Viterbi correction");
+    int falsePass = 0;
+    for (int t = 0; t < 2000; t++) {
+        uint8_t ch[144], out[80];
+        for (auto& b : ch) { b = (uint8_t)(rng() & 1); }
+        if (nxdn::facch1Decode(ch, out)) { falsePass++; }
+    }
+    CHECK(falsePass <= 3, "random FACCH1 passing CRC-12: %d/2000", falsePass);
+}
+
+static void testNxdnCalls() {
+    for (int rate = 0; rate < 2; rate++) {
+        const char* rn = rate == 0 ? "48" : "96";
+        std::vector<int> sym;
+        randomSyms(sym, 100);
+        nxdnCall(sym, 1234, 56, true, 0, true);      // group call with FACCH1 set-up
+        randomSyms(sym, 2000);
+        nxdnCall(sym, 4321, 777, false, 3, false);   // late entry: private AES call, SACCH only
+        std::vector<cf> iq;
+        Mod m(rate == 0 ? 20 : 10, rate == 0 ? 350.0 : 800.0);
+        m.run(sym, iq);
+        auto r = decode(iq);
+        printEvents(r);
+        const Event* a = nullptr;
+        const Event* b = nullptr;
+        const Event* rel = nullptr;
+        int calls = 0;
+        for (const auto& e : r.events) {
+            if (e.kind == "Voice call" && e.src == 1234) { a = a ? a : &e; }
+            if (e.kind == "Voice call" && e.src == 4321) { b = b ? b : &e; }
+            if (e.kind == "Voice call") { calls++; }
+            if (e.kind == "Release" && e.src == 1234) { rel = &e; }
+        }
+        CHECK(a && a->dst == 56 && a->group && !a->encrypted && a->detail.find("FACCH1") != std::string::npos, "NXDN%s group call from FACCH1", rn);
+        CHECK(b && b->dst == 777 && !b->group && b->encrypted && b->detail.find("SACCH") != std::string::npos, "NXDN%s private AES call from SACCH", rn);
+        CHECK(calls == 2, "NXDN%s: %d voice call events, expected 2", rn, calls);
+        int rels = 0;
+        for (const auto& e : r.events) { rels += e.kind == "Release"; }
+        CHECK(rel != nullptr && rels == 2, "NXDN%s release reported once per call (%d)", rn, rels);
+    }
+}
+
 static void testDpmr() {
     std::vector<int> sym;
     randomSyms(sym, 100);
@@ -513,8 +609,8 @@ int main(int argc, char** argv) {
             base.resize(base.size() + 24000, cf(0, 0));
         }
         std::vector<int> sym;
-        int lich7 = (2 << 5) | (3 << 3) | (0 << 1) | 1;
-        for (int f = 0; f < 20; f++) { nxdnFrame(sym, lich7); }
+        nxdnCall(sym, 1234, 56, true, 0, true);
+        nxdnCall(sym, 1234, 56, true, 0, false);
         Mod mn(20, 350.0);
         mn.run(sym, base);
         base.resize(base.size() + 24000, cf(0, 0));
@@ -543,6 +639,8 @@ int main(int argc, char** argv) {
     testDirectMode();
     printf("NXDN\n");
     testNxdn();
+    testNxdnCoding();
+    testNxdnCalls();
     printf("dPMR\n");
     testDpmr();
     printf("noise\n");

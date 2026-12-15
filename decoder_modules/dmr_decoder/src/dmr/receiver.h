@@ -65,6 +65,7 @@ namespace dmr {
         void onNarrow(const SyncHit& h);
         void onNxdn96(const SyncHit& h);
         void handleNxdn(const SyncFinder& f, const SyncHit& h, Proto p);
+        void nxdnTraffic(const uint8_t* bits, int fc, const SyncHit& h, Proto p);
         void emit(Event e);
         void voiceActivity(int slot, int cc, double t, bool sync);
         void endCall(int slot, double t, const char* why);
@@ -82,6 +83,13 @@ namespace dmr {
         // NXDN needs two good frames in a row before it is believed
         int64_t lastNxdn = -1000000;
         int nxdnRun = 0;
+        struct { bool active = false; uint32_t src = 0, dst = 0; double last = 0; } nxdnCall;
+        uint8_t sacchSeg[4][18] = {};
+        int sacchSf[4] = {}, sacchRan[4] = {};
+        uint8_t sacchPrev[72] = {};
+        bool sacchPrevValid = false;
+        int sacchCount = 0;
+        int64_t sacchLast = -1000000;
         // dPMR IDs gathered across frames
         uint32_t dpmrCalledHi = 0, dpmrOwnHi = 0;
         int dpmrHave = 0;

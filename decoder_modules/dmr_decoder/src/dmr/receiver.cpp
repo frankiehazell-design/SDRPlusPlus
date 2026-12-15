@@ -1,4 +1,5 @@
 #include "receiver.h"
+#include "nxdn.h"
 #include "coding.h"
 #include <cmath>
 #include <cstdio>
@@ -69,7 +70,7 @@ namespace dmr {
     }
 
     Receiver::Receiver()
-        : wide(6500.0, VOICE_SPS), narrow(3500.0, NARROW_SPS), dmrSync(VOICE_SPS, 66, 80), narrowSync(NARROW_SPS, 0, 240), nxdn96Sync(VOICE_SPS, 0, 192) {
+        : wide(6500.0, VOICE_SPS), narrow(3500.0, NARROW_SPS), dmrSync(VOICE_SPS, 66, 80), narrowSync(NARROW_SPS, 0, 240), nxdn96Sync(VOICE_SPS, 0, 200) {
         const char* syncs[8] = { "755FD7DF75F7", "DFF57D75DF5D", "7F7D5DD57DFD", "D5D7F77FD757",
                                  "5D577F7757FF", "F7FDD5DDFD55", "7DFFD5F55D5F", "D7557F5FF7F5" };
         for (int i = 0; i < 8; i++) { dmrSync.addPattern(i, hexToSymbols(syncs[i]), 0.82f); }
@@ -416,6 +417,18 @@ namespace dmr {
         }
         int par = ((lich >> 7) ^ (lich >> 6) ^ (lich >> 5) ^ (lich >> 4)) & 1;
         if (par != (lich & 1) || offBits < 7) { return; }
+        // Whole frame body: 182 dibits after the sync, descrambled, MSB first
+        uint8_t d[182];
+        for (int i = 0; i < 182; i++) { d[i] = (uint8_t)f.dibit(h, 10 + i); }
+        nxdn::scramble(d, 182);
+        uint8_t bits[364];
+        for (int i = 0; i < 182; i++) {
+            bits[2 * i] = (uint8_t)(d[i] >> 1);
+            bits[2 * i + 1] = (uint8_t)(d[i] & 1);
+        }
+        int rfType = (lich >> 6) & 3, fc = (lich >> 4) & 3;
+        bool traffic = rfType == 1 || rfType == 2;
+        if (traffic) { nxdnTraffic(bits, fc, h, p); }
         // Believe NXDN only after two good frames close together (a 10-symbol sync can occur by chance)
         int64_t gap = h.t0 - lastNxdn;
         lastNxdn = h.t0;
@@ -428,7 +441,7 @@ namespace dmr {
         nxdnFrames++;
         lastProto = (int)p;
         static const char* rf[4] = { "Control channel (RCCH)", "Traffic channel (RTCH)", "Direct (RDCH)", "Traffic (RTCH-C)" };
-        int rfType = (lich >> 6) & 3, fc = (lich >> 4) & 3, opt = (lich >> 2) & 3, dir = (lich >> 1) & 1;
+        int opt = (lich >> 2) & 3, dir = (lich >> 1) & 1;
         // Report a change of channel type, not every frame
         if (lich == lastLich && nxdnRun > 2) { return; }
         lastLich = lich;
@@ -443,6 +456,88 @@ namespace dmr {
     }
 
     void Receiver::onNxdn96(const SyncHit& h) { handleNxdn(nxdn96Sync, h, Proto::NXDN96); }
+
+    // Traffic channel: SACCH (call metadata in every frame) and FACCH1 (call set-up/release, stolen from voice)
+    void Receiver::nxdnTraffic(const uint8_t* bits, int fc, const SyncHit& h, Proto p) {
+        double t = timeOf(h.t0);
+        auto report = [&](const nxdn::Message& m, const char* via) {
+            if (m.type < 0) { return; }
+            bool call = m.type == 0x01 || m.type == 0x04 || m.type == 0x05;
+            bool release = m.type == 0x07 || m.type == 0x08;
+            if (!call && !release) { return; }
+            if (m.src == 0 && m.dst == 0) { return; }
+            bool same = nxdnCall.src == m.src && nxdnCall.dst == m.dst && (call ? nxdnCall.active : (!nxdnCall.active && t - nxdnCall.last < 1.0));
+            nxdnCall.last = t;
+            if (same) { return; }   // the same message again (both FACCH1 halves, every superframe)
+            Event e;
+            e.proto = p;
+            e.time = t;
+            e.kind = nxdn::messageName(m.type);
+            e.hasIds = true;
+            e.src = m.src;
+            e.dst = m.dst;
+            e.group = m.group;
+            e.emergency = m.emergency;
+            e.encrypted = m.cipher != 0;
+            char b[128];
+            static const char* ciph[4] = { "", ", scrambler", ", DES", ", AES" };
+            snprintf(b, sizeof(b), "%s %u -> %s %u%s%s (%s)", "unit", m.src, m.group ? "group" : "unit", m.dst,
+                     ciph[m.cipher & 3], m.emergency ? ", EMERGENCY" : "", via);
+            e.detail = b;
+            nxdnCall.active = call;
+            nxdnCall.src = m.src;
+            nxdnCall.dst = m.dst;
+            emit(e);
+        };
+        if (nxdnCall.active && t - nxdnCall.last > 1.0) { nxdnCall.active = false; }
+
+        // FACCH1 in either half of the frame (CRC-12 protected)
+        for (int half = 0; half < 2; half++) {
+            uint8_t m[80];
+            if (nxdn::facch1Decode(bits + 76 + 144 * half, m)) { report(nxdn::parseMessage(m, 80), "FACCH1"); }
+        }
+
+        // SACCH: 26 bits = structure (2), RAN (6), 18 data bits
+        uint8_t s[26];
+        if (fc == 1 || !nxdn::sacchDecode(bits + 16, s)) { return; }   // fc 1: UDCH, no SACCH
+        int sf = (int)nxdn::bitsValue(s, 0, 2);
+        if (fc == 0) {   // non-superframe: one complete short message
+            report(nxdn::parseMessage(s + 8, 18), "SACCH");
+            return;
+        }
+        // Superframe: four 18-bit segments make one 72-bit message. Keep the order they arrived in.
+        if (h.t0 - sacchLast > (p == Proto::NXDN48 ? 3840 : 1920) * 2) { sacchCount = 0; }
+        sacchLast = h.t0;
+        if (sacchCount == 4) {
+            for (int k = 0; k < 3; k++) {
+                sacchSf[k] = sacchSf[k + 1];
+                sacchRan[k] = sacchRan[k + 1];
+                memcpy(sacchSeg[k], sacchSeg[k + 1], 18);
+            }
+            sacchCount = 3;
+        }
+        sacchSf[sacchCount] = sf;
+        sacchRan[sacchCount] = (int)nxdn::bitsValue(s, 2, 6);
+        memcpy(sacchSeg[sacchCount], s + 8, 18);
+        sacchCount++;
+        if (sacchCount < 4) { return; }
+        // The structure field counts the segments 3,2,1,0 (or 0..3): require a complete run in either order
+        bool down = sacchSf[0] == 3 && sacchSf[1] == 2 && sacchSf[2] == 1 && sacchSf[3] == 0;
+        bool up = sacchSf[0] == 0 && sacchSf[1] == 1 && sacchSf[2] == 2 && sacchSf[3] == 3;
+        if (!down && !up) { return; }
+        bool sameRan = sacchRan[0] == sacchRan[1] && sacchRan[1] == sacchRan[2] && sacchRan[2] == sacchRan[3];
+        if (!sameRan) { return; }
+        uint8_t msg[72];
+        for (int k = 0; k < 4; k++) { memcpy(msg + 18 * k, sacchSeg[k], 18); }
+        sacchCount = 0;
+        // CRC-6 alone lets about one random segment in 64 through: believe a new call only when two superframes agree
+        nxdn::Message m = nxdn::parseMessage(msg, 72);
+        bool known = nxdnCall.active && m.src == nxdnCall.src && m.dst == nxdnCall.dst;
+        bool repeated = sacchPrevValid && memcmp(sacchPrev, msg, 72) == 0;
+        memcpy(sacchPrev, msg, 72);
+        sacchPrevValid = true;
+        if (known || repeated) { report(m, "SACCH"); }
+    }
 
     // ---- dPMR ----
     static int crc7(const uint8_t* bits, int n) {
