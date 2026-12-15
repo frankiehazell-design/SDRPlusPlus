@@ -1,6 +1,7 @@
 #include "sigid.h"
 #include "learned.h"
 #include <cstdio>
+#include <initializer_list>
 
 namespace sigid {
     namespace {
@@ -44,6 +45,51 @@ namespace sigid {
         bool sondeBand(double hz) { return inMHz(hz, 400.0, 406.1); }
         bool aptFreq(double hz) { return std::abs(hz - 137.100e6) < 30e3 || std::abs(hz - 137.620e6) < 30e3 || std::abs(hz - 137.9125e6) < 30e3; }
         bool ismBand(double hz) { return inMHz(hz, 433.05, 434.79) || inMHz(hz, 868.0, 870.0) || inMHz(hz, 314.9, 315.1); }
+        bool dscFreq(double hz) { return std::abs(hz - 156.525e6) < 10e3; }
+        bool vdl2Band(double hz) { return inMHz(hz, 136.70, 137.0); }
+        bool hf(double hz) { return hz > 1.6e6 && hz < 30e6; }
+        // Within 1.5 kHz of an exact multiple of 4.8 MHz (RTL-SDR crystal spurs)
+        bool spurFreq(double hz) {
+            double r = std::fmod(hz, 4.8e6);
+            return hz > 50e6 && (r < 1500.0 || 4.8e6 - r < 1500.0);
+        }
+        bool nearAny(double hz, std::initializer_list<double> mhz, double tolHz) {
+            for (double m : mhz) {
+                if (std::abs(hz - m * 1e6) < tolHz) { return true; }
+            }
+            return false;
+        }
+        // Amateur calling frequencies (dial, upper sideband); the signal sits up to 3 kHz above
+        bool psk31Freq(double hz) { return nearAny(hz - 1500, { 3.580, 7.040, 7.070, 10.142, 14.070, 18.100, 21.070, 28.120 }, 2000); }
+        bool sstvFreq(double hz) { return nearAny(hz - 1900, { 3.735, 7.171, 14.230, 14.233, 21.340, 28.680 }, 2500); }
+    }
+
+    // An FSK signal with a known symbol rate: name it from the rate (and band)
+    static Classification fskByRate(const Features& f, double fHz, const std::string& bwS) {
+        const double rs = f.symbolRate;
+        const double bw = f.bandwidthHz;
+        std::string base = fmtRate(rs) + ", " + bwS;
+        // 9600 Bd on the AIS channels is specific enough on its own
+        if (near(rs, 9600) && aisFreq(fHz)) { return make("AIS", "GMSK " + base, 0.9f, "ais_decoder"); }
+        if (near(rs, 4800) && sondeBand(fHz) && f.fskLevels != 4) { return make("Radiosonde (RS41)", "GFSK " + base, 0.85f, "radiosonde_decoder"); }
+        if (f.fskLevels == 4) {
+            if (near(rs, 4800)) { return make("DMR / P25", "4FSK " + base, 0.75f, "dmr_decoder"); }
+            if (near(rs, 2400)) { return make("dPMR / NXDN", "4FSK " + base, 0.65f, "dmr_decoder"); }
+            if (near(rs, 3600)) { return make("YSF / System Fusion", "4FSK " + base, 0.5f); }
+            if (near(rs, 1600) && bw < 20000.0) { return make("FLEX pager", "4FSK " + base, 0.55f); }
+            return make("4FSK digital", "4FSK " + base, 0.4f);
+        }
+        if (near(rs, 9600)) { return make("2FSK / GMSK data", base, 0.5f); }
+        if ((near(rs, 45.45) || near(rs, 50) || near(rs, 75)) && bw < 2000.0) {
+            return make("RTTY", "2FSK " + base, hf(fHz) ? 0.7f : 0.5f, "text_decoder");
+        }
+        if ((near(rs, 512) || near(rs, 1200) || near(rs, 2400)) && bw < 20000.0) {
+            return make("POCSAG pager", "2FSK " + base, 0.75f, "pager_decoder");
+        }
+        if ((near(rs, 1600) || near(rs, 3200)) && bw < 20000.0) {
+            return make("FLEX pager", "2FSK " + base, 0.55f);
+        }
+        return make("FSK digital", "2FSK " + base, 0.4f);
     }
 
     static Classification classifyRules(const Features& f, double fHz) {
@@ -65,9 +111,10 @@ namespace sigid {
             return make("ISM device (433/868 MHz)", "OOK/FSK bursts, " + bwS, 0.6f, "ism_decoder");
         }
 
-        // Narrow, unmodulated
+        // Narrow, unmodulated: on HF most likely Morse or PSK31, which the text decoder reads
         if (bw < 800.0 && f.symbolRate == 0.0) {
-            return make("Carrier / CW", "narrow line, " + bwS, 0.6f);
+            if (hf(fHz) && psk31Freq(fHz)) { return make("PSK31 (likely)", "narrow, amateur PSK31 frequency, " + bwS, 0.5f, "text_decoder"); }
+            return make("Carrier / CW", "narrow line, " + bwS, 0.6f, hf(fHz) ? "text_decoder" : "");
         }
 
         // How much envelope variation there is beyond what noise explains
@@ -81,9 +128,23 @@ namespace sigid {
             return make("Carrier / CW", "unmodulated, " + bwS, 0.6f);
         }
 
+        // Narrow and unmodulated (no symbol rate). The RTL-SDR's 28.8 MHz crystal puts spurs on exact multiples
+        // of 4.8 MHz (seen at 120.0, 388.8, 403.2, 417.6, 432.0, 446.4, 456.0 and 460.8 MHz); they arrive at
+        // the nominal frequency, whatever the dongle's ppm error, because the tuner shares that crystal.
+        bool narrowNoSym = bw < 2000.0 && f.symbolRate == 0.0;
+        // (no symbol-rate condition here: on a pure carrier any "symbol line" is noise)
+        if (bw < 2000.0 && !f.acarsTones && spurFreq(fHz)) {
+            return make("Carrier / CW", "on a multiple of 4.8 MHz: possibly the receiver's own spur (RTL-SDR), " + bwS, 0.6f);
+        }
+
         if (amCarrier) {
             if (f.acarsTones) {
                 return make("ACARS", "AM + 2400 bps MSK, " + bwS, airband(fHz) ? 0.95f : 0.8f, "acars_decoder");
+            }
+            // Voice sidebands need a few kHz. Outside the airband (where a weak plane can show just its
+            // carrier) a carrier this narrow is a carrier, not a voice channel.
+            if (narrowNoSym && !airband(fHz)) {
+                return make("Carrier / CW", "narrow carrier, little modulation, " + bwS, 0.55f);
             }
             if (bw < 15000.0) {
                 return make("AM voice", "AM carrier, " + bwS, airband(fHz) ? 0.8f : 0.6f, "radio:AM");
@@ -92,33 +153,20 @@ namespace sigid {
         }
 
         if (constEnv) {
+            // Marine channel 70 carries nothing but DSC (1200 Bd FSK over FM)
+            if (dscFreq(fHz) && bw >= 4000.0 && bw <= 30000.0) {
+                return make("Marine DSC (ch 70)", "FM, 1300/2100 Hz FSK, " + bwS, 0.9f, "dsc_decoder");
+            }
             if (bw > 80000.0) {
                 std::string d = std::string(f.stereoPilot ? "stereo pilot, " : "") + bwS;
                 return make(f.stereoPilot ? "WFM broadcast (stereo)" : "WFM broadcast", d, broadcastFm(fHz) ? 0.95f : 0.7f, "radio:WFM");
             }
-            if (f.symbolRate > 0.0) {
-                const double rs = f.symbolRate;
-                std::string base = fmtRate(rs) + ", " + bwS;
-                // 9600 Bd on the AIS channels is specific enough on its own
-                if (near(rs, 9600) && aisFreq(fHz)) { return make("AIS", "GMSK " + base, 0.9f, "ais_decoder"); }
-                if (near(rs, 4800) && sondeBand(fHz) && f.fskLevels != 4) { return make("Radiosonde (RS41)", "GFSK " + base, 0.85f, "radiosonde_decoder"); }
-                if (f.fskLevels == 4) {
-                    if (near(rs, 4800)) { return make("DMR / P25", "4FSK " + base, 0.75f, "dmr_decoder"); }
-                    if (near(rs, 2400)) { return make("dPMR / NXDN", "4FSK " + base, 0.65f, "dmr_decoder"); }
-                    if (near(rs, 3600)) { return make("YSF / System Fusion", "4FSK " + base, 0.5f); }
-                    return make("4FSK digital", "4FSK " + base, 0.4f);
-                }
-                if (near(rs, 9600)) { return make("2FSK / GMSK data", base, 0.5f); }
-                if ((near(rs, 512) || near(rs, 1200) || near(rs, 2400)) && bw < 20000.0) {
-                    return make("POCSAG pager", "2FSK " + base, 0.75f, "pager_decoder");
-                }
-                if ((near(rs, 1600) || near(rs, 3200)) && bw < 20000.0) {
-                    return make("FLEX pager", "2FSK " + base, 0.55f);
-                }
-                return make("FSK digital", "2FSK " + base, 0.4f);
-            }
+            if (f.symbolRate > 0.0) { return fskByRate(f, fHz, bwS); }
             if (aptFreq(fHz) && bw >= 25000.0 && bw <= 60000.0) {
                 return make("NOAA APT (likely)", "FM, 2400 Hz subcarrier, " + bwS, 0.75f, "apt_decoder");
+            }
+            if (std::abs(fHz - 145.800e6) < 10e3 && bw >= 4000.0 && bw <= 30000.0) {
+                return make("ISS downlink (SSTV or voice)", "FM, " + bwS, 0.6f, "image_decoder");
             }
             if (aprsFreq(fHz) && bw >= 4000.0 && bw <= 20000.0) {
                 return make("APRS packet", "FM, 1200 Bd AFSK, " + bwS, 0.8f, "aprs_decoder");
@@ -133,6 +181,17 @@ namespace sigid {
         }
 
         // Envelope varies, no AM carrier: linear digital modulation, SSB or noise-like
+        // VDL Mode 2 bursts: D8PSK at 10.5 kBd in the top of the airband
+        if (vdl2Band(fHz) && bw >= 6000.0 && bw <= 25000.0) {
+            bool rate = f.symbolRate > 0.0 && near(f.symbolRate, 10500, 0.05);
+            return make("VDL Mode 2", "D8PSK bursts, " + (rate ? fmtRate(f.symbolRate) + ", " : std::string()) + bwS, rate ? 0.9f : 0.65f, "vdl2_decoder");
+        }
+        // Weak FSK: at low SNR the envelope can't tell FSK from linear modulation. A symbol line in the FM
+        // discriminator (not the envelope), no carrier, and envelope variation no bigger than noise allows
+        // for at this SNR: go by the symbol rate as for FSK.
+        if (f.symbolRate > 0.0 && !f.symbolLineFromEnvelope && f.carrierRatio < 0.3f && f.envelopeCvNoise > 0.25f && cvExcess < 0.4f) {
+            return fskByRate(f, fHz, bwS);
+        }
         if (f.symbolRate > 0.0) {
             const double rs = f.symbolRate;
             std::string base = fmtRate(rs) + ", " + bwS;
@@ -145,6 +204,7 @@ namespace sigid {
             return make("Linear digital", base, 0.4f);
         }
         if (bw >= 1500.0 && bw <= 4000.0) {
+            if (hf(fHz) && sstvFreq(fHz)) { return make("SSTV (likely)", "SSB, amateur SSTV frequency, " + bwS, 0.5f, "image_decoder"); }
             return make("SSB voice (likely)", "no carrier, " + bwS, 0.4f, "radio:USB");
         }
         return make("Unknown", "noise-like, " + bwS, 0.2f);
@@ -152,6 +212,10 @@ namespace sigid {
     // Modulation families each rule label is consistent with (empty: no opinion)
     static std::vector<int> ruleFamilies(const std::string& label) {
         auto has = [&](const char* s) { return label.find(s) != std::string::npos; };
+        if (has("DSC") || has("ISS")) { return { FAM_NFM }; }
+        if (has("VDL") || has("PSK31")) { return {}; }   // D8PSK / BPSK: not among the model's families
+        if (has("RTTY")) { return { FAM_FSK2 }; }
+        if (has("SSTV")) { return { FAM_SSB }; }
         if (has("ACARS") || has("AM")) { return { FAM_AM }; }
         if (has("Carrier")) { return { FAM_CW }; }
         if (has("WFM")) { return { FAM_WFM }; }

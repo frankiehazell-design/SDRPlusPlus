@@ -46,7 +46,7 @@ if (Test-Path $cfgPath) {
     $cfg = [pscustomobject]@{ modules = @($modules) }
 }
 # Make sure this fork's own modules have an instance in older configs
-$forkModules = @{ "ACARS Decoder" = "acars_decoder"; "Signal Identifier" = "signal_identifier"; "TETRA Decoder" = "tetra_decoder"; "ADS-B Decoder" = "adsb_decoder"; "NOAA APT Decoder" = "apt_decoder"; "ISM Sensor Decoder" = "ism_decoder"; "DMR Decoder" = "dmr_decoder"; "Radiosonde Decoder" = "radiosonde_decoder"; "APRS Decoder" = "aprs_decoder"; "AIS Decoder" = "ais_decoder" }
+$forkModules = @{ "ACARS Decoder" = "acars_decoder"; "Signal Identifier" = "signal_identifier"; "TETRA Decoder" = "tetra_decoder"; "ADS-B Decoder" = "adsb_decoder"; "NOAA APT Decoder" = "apt_decoder"; "ISM Sensor Decoder" = "ism_decoder"; "DMR Decoder" = "dmr_decoder"; "Radiosonde Decoder" = "radiosonde_decoder"; "APRS Decoder" = "aprs_decoder"; "AIS Decoder" = "ais_decoder"; "Text Decoder" = "text_decoder"; "SSTV / Fax Decoder" = "image_decoder"; "DSC Decoder" = "dsc_decoder"; "VDL2 Decoder" = "vdl2_decoder" }
 if ($cfg.PSObject.Properties.Name -contains "moduleInstances") {
     foreach ($inst in $forkModules.Keys) {
         if (-not ($cfg.moduleInstances.PSObject.Properties.Name -contains $inst)) {

@@ -1,4 +1,4 @@
-﻿#include <imgui.h>
+#include <imgui.h>
 #include <imgui_internal.h>
 #include <config.h>
 #include <core.h>
@@ -16,6 +16,9 @@
 #include <mutex>
 #include <thread>
 #include "sigid/sigid.h"
+#include "sigid/bandmap.h"
+#include <ctime>
+#include <filesystem>
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
@@ -46,6 +49,10 @@ public:
         if (c.contains("showWindow")) { showWindow = c["showWindow"]; }
         if (c.contains("showLabels")) { showLabels = c["showLabels"]; }
         if (c.contains("activeOnly")) { activeOnly = c["activeOnly"]; }
+        if (c.contains("scanStartMHz")) { scanStartMHz = c["scanStartMHz"]; }
+        if (c.contains("scanStopMHz")) { scanStopMHz = c["scanStopMHz"]; }
+        if (c.contains("dwellPasses")) { dwellPasses = c["dwellPasses"]; }
+        if (c.contains("showMap")) { showMap = c["showMap"]; }
         config.release();
         applyAnalyzerConfig();
 
@@ -80,6 +87,7 @@ public:
 
     void disable() {
         if (!enabled) { return; }
+        stopScan();
         {
             std::lock_guard<std::mutex> lck(snapMtx);
             running = false;
@@ -148,13 +156,137 @@ private:
                 auto t0 = std::chrono::steady_clock::now();
                 analyzer.analyze(local.data(), local.size(), fs, center);
                 lastPassMs = (float)std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                if (scanning) {
+                    if (settle > 0) { settle--; }   // the first capture after a retune may hold old samples
+                    else { scanStep(fs, center); }
+                }
             }
 
-            // Wait for the next pass
+            // Wait for the next pass (fast while scanning)
+            float wait = scanning ? 0.05f : intervalSec;
             std::unique_lock<std::mutex> lck(snapMtx);
-            snapCv.wait_for(lck, std::chrono::milliseconds((int)(intervalSec * 1000.0f)), [&] { return !running; });
+            snapCv.wait_for(lck, std::chrono::milliseconds((int)(wait * 1000.0f)), [&] { return !running; });
             if (!running) { break; }
         }
+    }
+
+    // ---- Band scan ----------------------------------------------------------
+
+    static double nowSec() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    // Called by the worker after each analysis pass while scanning. It never retunes itself: it leaves the
+    // next centre in tuneTo and the GUI thread (applyPendingTune) does the retune.
+    void scanStep(double fs, double center) {
+        std::lock_guard<std::mutex> lck(mapMtx);
+        if (!scanning || tunePending) { return; }
+        if (std::abs(center - scanCentre) > 1000.0) { return; }   // not (yet) at the step we asked for
+        bandMap.addPass(analyzer.signals(), center, fs, nowSec(), sweep);
+        if (++passesHere < dwellPasses) { return; }
+        passesHere = 0;
+        auto centres = sigid::scanCentres(scanStartMHz * 1e6, scanStopMHz * 1e6, fs, 0.8, sweep);
+        if (centres.empty()) { return; }
+        stepIdx++;
+        if (stepIdx >= (int)centres.size()) {
+            stepIdx = 0;
+            sweep++;
+            centres = sigid::scanCentres(scanStartMHz * 1e6, scanStopMHz * 1e6, fs, 0.8, sweep);
+        }
+        scanCentre = centres[stepIdx];
+        scanSteps = (int)centres.size();
+        tuneTo = scanCentre;
+        tunePending = true;
+    }
+
+    // GUI thread, every frame: carry out a retune the scan asked for
+    void applyPendingTune() {
+        std::lock_guard<std::mutex> lck(mapMtx);
+        if (!tunePending) { return; }
+        tunePending = false;
+        if (!scanning) { return; }
+        settle = 1;   // the first capture after a retune may hold old samples
+        tuner::centerTuning("", tuneTo);
+    }
+
+    // GUI thread
+    void startScan() {
+        double fs = sigpath::iqFrontEnd.getEffectiveSamplerate();
+        if (fs <= 0) { return; }
+        {
+            std::lock_guard<std::mutex> lck(mapMtx);
+            auto centres = sigid::scanCentres(scanStartMHz * 1e6, scanStopMHz * 1e6, fs, 0.8, 0);
+            if (centres.empty()) { return; }
+            sweep = 0;
+            stepIdx = 0;
+            passesHere = 0;
+            scanCentre = centres[0];
+            scanSteps = (int)centres.size();
+            tunePending = false;
+            settle = 1;
+            scanning = true;
+            tuner::centerTuning("", centres[0]);
+        }
+        if (!showMap) {
+            showMap = true;
+            saveSetting("showMap", true);
+        }
+    }
+
+    // Any thread. After this returns no scan retune can happen until the next startScan.
+    void stopScan() {
+        std::lock_guard<std::mutex> lck(mapMtx);
+        scanning = false;
+        tunePending = false;
+    }
+
+    // GUI thread
+    void setScanRange(double lo, double hi) {
+        {
+            std::lock_guard<std::mutex> lck(mapMtx);
+            scanStartMHz = lo;
+            scanStopMHz = hi;
+        }
+        saveSetting("scanStartMHz", lo);
+        saveSetting("scanStopMHz", hi);
+    }
+
+    void exportMap() {
+        std::string dir = (std::string)core::args["root"] + "/bandmaps";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        time_t t = time(nullptr);
+        tm lt;
+#ifdef _WIN32
+        localtime_s(&lt, &t);
+#else
+        localtime_r(&t, &lt);
+#endif
+        char fn[64];
+        strftime(fn, sizeof(fn), "/bandmap_%Y%m%d_%H%M%S.csv", &lt);
+        std::lock_guard<std::mutex> lck(mapMtx);
+        mapStatus = bandMap.writeCsv(dir + fn) ? "Saved " + dir + fn : "Could not write " + dir + fn;
+    }
+
+    // Stop scanning, bring the signal to the middle of the screen, then listen or decode
+    void goTo(const sigid::MapEntry& e, int action) {
+        stopScan();
+        tuner::centerTuning("", e.freqHz);
+        sigid::TrackedSignal s;
+        s.freqHz = e.freqHz;
+        s.bandwidthHz = e.bandwidthHz;
+        s.snrDb = e.snrDb;
+        s.cls = e.cls;
+        if (action == 1) { listen(s); }
+        else if (action == 2) { openDecoder(s); }
+    }
+
+    static ImU32 groupColor(const std::string& g, int alpha) {
+        if (g == "decoder") { return IM_COL32(255, 160, 40, alpha); }
+        if (g == "voice") { return IM_COL32(80, 220, 120, alpha); }
+        if (g == "digital") { return IM_COL32(90, 170, 255, alpha); }
+        if (g == "carrier") { return IM_COL32(200, 120, 255, alpha); }
+        return IM_COL32(160, 160, 160, alpha);
     }
 
     void applyAnalyzerConfig() {
@@ -218,7 +350,8 @@ private:
             { "acars_decoder", "ACARS Decoder" }, { "pager_decoder", "Pager Decoder" }, { "tetra_decoder", "TETRA Decoder" },
             { "adsb_decoder", "ADS-B Decoder" }, { "ais_decoder", "AIS Decoder" }, { "aprs_decoder", "APRS Decoder" },
             { "radiosonde_decoder", "Radiosonde Decoder" }, { "dmr_decoder", "DMR Decoder" },
-            { "ism_decoder", "ISM Sensor Decoder" }, { "apt_decoder", "NOAA APT Decoder" },
+            { "ism_decoder", "ISM Sensor Decoder" }, { "apt_decoder", "NOAA APT Decoder" }, { "text_decoder", "Text Decoder" },
+            { "image_decoder", "SSTV / Fax Decoder" }, { "dsc_decoder", "DSC Decoder" }, { "vdl2_decoder", "VDL2 Decoder" },
         };
         for (const auto& [m, n] : names) {
             if (module == m) { return n; }
@@ -296,15 +429,73 @@ private:
             _this->analyzer.clear();
         }
 
+        ImGui::Separator();
+        ImGui::TextUnformatted("Band scan");
+        // The worker reads these while scanning: edit copies and store them under mapMtx.
+        // Only this (GUI) thread writes them, so reading them here without the lock is safe.
+        double lo = _this->scanStartMHz, hi = _this->scanStopMHz;
+        int dwell = _this->dwellPasses;
+        ImGui::LeftLabel("From (MHz)");
+        ImGui::FillWidth();
+        if (ImGui::InputDouble(CONCAT("##sigid_scan_lo_", _this->name), &lo, 1.0, 10.0, "%.3f")) {
+            _this->setScanRange(lo, hi);
+        }
+        ImGui::LeftLabel("To (MHz)");
+        ImGui::FillWidth();
+        if (ImGui::InputDouble(CONCAT("##sigid_scan_hi_", _this->name), &hi, 1.0, 10.0, "%.3f")) {
+            _this->setScanRange(lo, hi);
+        }
+        ImGui::LeftLabel("Passes per step");
+        ImGui::FillWidth();
+        if (ImGui::SliderInt(CONCAT("##sigid_dwell_", _this->name), &dwell, 1, 10)) {
+            {
+                std::lock_guard<std::mutex> lck(_this->mapMtx);
+                _this->dwellPasses = dwell;
+            }
+            _this->saveSetting("dwellPasses", dwell);
+        }
+        struct Preset { const char* name; double lo, hi; };
+        static const Preset presets[] = {
+            { "FM broadcast", 87.5, 108.0 }, { "Airband", 118.0, 137.0 }, { "VHF 2 m and marine", 144.0, 163.0 },
+            { "UHF 380-470", 380.0, 470.0 }, { "ISM 433", 433.0, 435.0 }, { "Everything (25-1700)", 25.0, 1700.0 },
+        };
+        ImGui::LeftLabel("Preset");
+        ImGui::FillWidth();
+        if (ImGui::BeginCombo(CONCAT("##sigid_preset_", _this->name), "choose...")) {
+            for (const auto& p : presets) {
+                if (ImGui::Selectable(p.name)) { _this->setScanRange(p.lo, p.hi); }
+            }
+            ImGui::EndCombo();
+        }
+        if (!_this->scanning) {
+            if (ImGui::Button(CONCAT("Start scan##sigid_scan_", _this->name), ImVec2(menuWidth, 0))) { _this->startScan(); }
+        }
+        else {
+            if (ImGui::Button(CONCAT("Stop scan##sigid_scan_", _this->name), ImVec2(menuWidth, 0))) { _this->stopScan(); }
+            std::lock_guard<std::mutex> lck(_this->mapMtx);
+            ImGui::Text("Sweep %d, step %d of %d", _this->sweep + 1, _this->stepIdx + 1, _this->scanSteps);
+            ImGui::Text("At %.3f MHz", _this->scanCentre / 1e6);
+        }
+        {
+            std::lock_guard<std::mutex> lck(_this->mapMtx);
+            ImGui::Text("Band map: %d signals", (int)_this->bandMap.entries().size());
+        }
+        if (ImGui::Checkbox(CONCAT("Show band map##sigid_map_", _this->name), &_this->showMap)) {
+            _this->saveSetting("showMap", _this->showMap);
+        }
+        ImGui::TextDisabled("Scanning retunes the source; a wider\nsample rate scans faster.");
+
         if (!_this->enabled) { style::endDisabled(); }
     }
 
     static void fftRedraw(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
         SignalIdentifierModule* _this = (SignalIdentifierModule*)ctx;
         if (!_this->enabled) { return; }
+        _this->applyPendingTune();
         auto sigs = _this->analyzer.signals();
         if (_this->showLabels) { _this->drawLabels(args, sigs); }
         if (_this->showWindow) { _this->drawWindow(sigs); }
+        if (_this->showMap) { _this->drawMap(); }
     }
 
     void drawLabels(const ImGui::WaterFall::FFTRedrawArgs& args, const std::vector<sigid::TrackedSignal>& sigs) {
@@ -414,6 +605,162 @@ private:
         if (!open) { closeWindow(); }
     }
 
+    // Band Map: everything found while scanning, as an overview strip and a sortable list
+    void drawMap() {
+        ImGui::SetNextWindowSize(ImVec2(1000, 460), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowBgAlpha(1.0f);
+        bool open = true;
+        if (!ImGui::Begin(CONCAT("Band Map##", name), &open)) {
+            ImGui::End();
+            if (!open) {
+                showMap = false;
+                saveSetting("showMap", false);
+            }
+            return;
+        }
+        std::vector<sigid::MapEntry> list;
+        double scanAt;
+        {
+            std::lock_guard<std::mutex> lck(mapMtx);
+            list = bandMap.entries();
+            scanAt = scanCentre;
+        }
+        double lo = std::min(scanStartMHz, scanStopMHz) * 1e6, hi = std::max(scanStartMHz, scanStopMHz) * 1e6;
+        if (!list.empty()) {
+            lo = std::min(lo, list.front().freqHz);
+            hi = std::max(hi, list.back().freqHz);
+        }
+        if (hi - lo < 1e5) { hi = lo + 1e5; }
+        auto xOf = [&](double f, float x0, float W) { return x0 + (float)((f - lo) / (hi - lo)) * W; };
+
+        // Overview: each signal a bar (height = best SNR, colour = kind); click one to go there
+        ImVec2 p0 = ImGui::GetCursorScreenPos();
+        float W = ImGui::GetContentRegionAvail().x, H = 90.0f;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(p0, ImVec2(p0.x + W, p0.y + H), IM_COL32(20, 20, 24, 255));
+        for (int k = 0; k <= 10; k++) {
+            float x = p0.x + W * k / 10.0f;
+            dl->AddLine(ImVec2(x, p0.y), ImVec2(x, p0.y + H), IM_COL32(60, 60, 70, 255));
+            char t[24];
+            snprintf(t, sizeof(t), "%.2f", (lo + (hi - lo) * k / 10.0) / 1e6);
+            dl->AddText(ImVec2(std::min(x + 2, p0.x + W - 50), p0.y + H - 14), IM_COL32(150, 150, 160, 255), t);
+        }
+        if (scanning) {
+            float x = xOf(scanAt, p0.x, W);
+            dl->AddLine(ImVec2(x, p0.y), ImVec2(x, p0.y + H), IM_COL32(255, 255, 255, 120), 2.0f);
+        }
+        ImGui::InvisibleButton(CONCAT("##sigid_overview_", name), ImVec2(W, H));
+        bool hov = ImGui::IsItemHovered();
+        bool clicked = ImGui::IsItemClicked();
+        float mx = ImGui::GetIO().MousePos.x;
+        const sigid::MapEntry* nearest = nullptr;
+        for (const auto& e : list) {
+            float x = xOf(e.freqHz, p0.x, W);
+            float h = std::clamp(e.bestSnrDb / 50.0f, 0.05f, 1.0f) * (H - 18);
+            dl->AddRectFilled(ImVec2(x - 1.5f, p0.y + H - 16 - h), ImVec2(x + 1.5f, p0.y + H - 16), groupColor(sigid::signalGroup(e.cls), 255));
+            if (!nearest || std::abs(x - mx) < std::abs(xOf(nearest->freqHz, p0.x, W) - mx)) { nearest = &e; }
+        }
+        if (hov && nearest && std::abs(xOf(nearest->freqHz, p0.x, W) - mx) < 8) {
+            ImGui::SetTooltip("%.4f MHz  %s\n%s\nbest %.0f dB, seen %d times\nclick to tune", nearest->freqHz / 1e6, nearest->cls.label.c_str(),
+                              nearest->cls.details.c_str(), nearest->bestSnrDb, nearest->hits);
+            if (clicked) { goTo(*nearest, 0); }
+        }
+        const char* groups[] = { "decoder", "voice", "digital", "carrier", "unknown" };
+        const char* names[] = { "has a decoder", "listen", "other digital", "carrier", "unsure" };
+        for (int g = 0; g < 5; g++) {
+            if (g) { ImGui::SameLine(); }
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(groupColor(groups[g], 255)), "%s", names[g]);
+        }
+
+        ImGui::SetNextItemWidth(220);
+        ImGui::InputTextWithHint(CONCAT("##sigid_filter_", name), "filter (e.g. DMR)", mapFilter, sizeof(mapFilter));
+        ImGui::SameLine();
+        ImGui::Checkbox(CONCAT("Hide carriers and unsure##sigid_hide_", name), &hideWeak);
+        ImGui::SameLine();
+        if (ImGui::Button(CONCAT("Export CSV##sigid_csv_", name))) { exportMap(); }
+        ImGui::SameLine();
+        if (ImGui::Button(CONCAT("Clear map##sigid_mapclr_", name))) {
+            std::lock_guard<std::mutex> lck(mapMtx);
+            bandMap.clear();
+        }
+        if (!mapStatus.empty()) { ImGui::TextDisabled("%s", mapStatus.c_str()); }
+
+        std::string filt = mapFilter;
+        std::transform(filt.begin(), filt.end(), filt.begin(), [](unsigned char c) { return (char)tolower(c); });
+        ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY |
+                                ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_Sortable;
+        if (ImGui::BeginTable(CONCAT("##sigid_map_", name), 7, flags)) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            float em = ImGui::CalcTextSize("M").x;
+            ImGui::TableSetupColumn("Frequency", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_DefaultSort, 9 * em, 0);
+            ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 13 * em, 1);
+            ImGui::TableSetupColumn("Details", ImGuiTableColumnFlags_WidthStretch | ImGuiTableColumnFlags_NoSort, 0, 2);
+            ImGui::TableSetupColumn("Bandwidth", ImGuiTableColumnFlags_WidthFixed, 6 * em, 3);
+            ImGui::TableSetupColumn("Best SNR", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending, 5 * em, 4);
+            ImGui::TableSetupColumn("Seen", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_PreferSortDescending, 4 * em, 5);
+            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoSort, 11 * em, 6);
+            ImGui::TableHeadersRow();
+            if (ImGuiTableSortSpecs* ss = ImGui::TableGetSortSpecs()) {
+                if (ss->SpecsCount > 0) {
+                    int col = (int)ss->Specs[0].ColumnUserID;
+                    bool asc = ss->Specs[0].SortDirection == ImGuiSortDirection_Ascending;
+                    std::stable_sort(list.begin(), list.end(), [&](const sigid::MapEntry& a, const sigid::MapEntry& b) {
+                        if (col == 1) {
+                            int c = a.cls.label.compare(b.cls.label);
+                            return asc ? c < 0 : c > 0;
+                        }
+                        double x = a.freqHz, y = b.freqHz;
+                        if (col == 3) { x = a.bandwidthHz; y = b.bandwidthHz; }
+                        else if (col == 4) { x = a.bestSnrDb; y = b.bestSnrDb; }
+                        else if (col == 5) { x = a.hits; y = b.hits; }
+                        return asc ? x < y : x > y;
+                    });
+                }
+            }
+            for (const auto& e : list) {
+                std::string g = sigid::signalGroup(e.cls);
+                if (hideWeak && (g == "carrier" || g == "unknown")) { continue; }
+                if (!filt.empty()) {
+                    std::string l = e.cls.label + " " + e.cls.details;
+                    std::transform(l.begin(), l.end(), l.begin(), [](unsigned char c) { return (char)tolower(c); });
+                    if (l.find(filt) == std::string::npos) { continue; }
+                }
+                ImGui::TableNextRow();
+                ImGui::PushID(e.id);
+                ImGui::TableSetColumnIndex(0);
+                ImGui::Text("%.4f MHz", e.freqHz / 1e6);
+                ImGui::TableSetColumnIndex(1);
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(groupColor(g, 255)), "%s", e.cls.label.c_str());
+                ImGui::TableSetColumnIndex(2);
+                ImGui::TextUnformatted(e.cls.details.c_str());
+                ImGui::TableSetColumnIndex(3);
+                if (e.bandwidthHz >= 1e6) { ImGui::Text("%.2f MHz", e.bandwidthHz / 1e6); }
+                else { ImGui::Text("%.1f kHz", e.bandwidthHz / 1e3); }
+                ImGui::TableSetColumnIndex(4);
+                ImGui::Text("%.0f dB", e.bestSnrDb);
+                ImGui::TableSetColumnIndex(5);
+                ImGui::Text("%d", e.hits);
+                ImGui::TableSetColumnIndex(6);
+                if (ImGui::SmallButton("Go")) { goTo(e, 0); }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Listen")) { goTo(e, 1); }
+                sigid::TrackedSignal ts;
+                ts.cls = e.cls;
+                if (canDecode(ts)) {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Decode")) { goTo(e, 2); }
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        ImGui::End();
+        if (!open) {
+            showMap = false;
+            saveSetting("showMap", false);
+        }
+    }
+
     void closeWindow() {
         showWindow = false;
         saveSetting("showWindow", false);
@@ -445,6 +792,24 @@ private:
     bool showWindow = true;
     bool showLabels = true;
     bool activeOnly = false;
+
+    // Band scan
+    std::mutex mapMtx;
+    sigid::BandMap bandMap;
+    std::atomic<bool> scanning{ false };
+    // Guarded by mapMtx (the GUI thread, their only writer, may read them without it)
+    double scanStartMHz = 87.5, scanStopMHz = 108.0;
+    int dwellPasses = 2;
+    // Guarded by mapMtx
+    int stepIdx = 0, passesHere = 0, scanSteps = 0, sweep = 0;
+    double scanCentre = 0;
+    bool tunePending = false;   // the worker asked for a retune to tuneTo; the GUI thread carries it out
+    double tuneTo = 0;
+    bool showMap = false;
+    std::atomic<int> settle{ 0 };
+    char mapFilter[64] = "";
+    bool hideWeak = false;
+    std::string mapStatus;
 
     EventHandler<ImGui::WaterFall::FFTRedrawArgs> fftRedrawHandler;
 };

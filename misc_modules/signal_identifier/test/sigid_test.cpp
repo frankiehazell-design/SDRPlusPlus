@@ -2,6 +2,7 @@
 // Build (from a VS x64 developer prompt, in misc_modules/signal_identifier):
 //   cl /std:c++17 /O2 /EHsc /Isrc test\sigid_test.cpp src\sigid\*.cpp
 #include "sigid/sigid.h"
+#include "sigid/bandmap.h"
 #include <cstdio>
 #include <functional>
 #include <random>
@@ -161,6 +162,193 @@ int main(int argc, char** argv) {
         double acc = total ? 100.0 * right / total : 0;
         printf("  %s accuracy %.1f%% (%d signals)\n", acc >= 85 ? "ok  " : "FAIL", acc, total);
         if (acc < 85) { failures++; }
+    }
+
+    // Rules that hand signals to the text, picture, DSC and VDL2 decoders (features set by hand, model off)
+    {
+        printf("Rules for the newer decoders\n");
+        struct Case {
+            const char* what;
+            double fHz, bw, rs;
+            float cv, carrier;
+            const char* decoder;
+        };
+        const Case cases[] = {
+            { "DSC on channel 70", 156.525e6, 12000, 1200, 0.02f, 0.0f, "dsc_decoder" },
+            { "VDL2 burst at 136.975", 136.975e6, 14000, 10500, 0.4f, 0.0f, "vdl2_decoder" },
+            { "VDL2 without a rate line", 136.775e6, 14000, 0, 0.4f, 0.0f, "vdl2_decoder" },
+            { "ISS 145.800 FM", 145.800e6, 12000, 0, 0.02f, 0.0f, "image_decoder" },
+            { "SSTV on 14.230 USB", 14.2319e6, 2500, 0, 0.5f, 0.0f, "image_decoder" },
+            { "PSK31 on 14.070", 14.0715e6, 100, 0, 0.3f, 0.0f, "text_decoder" },
+            { "CW on 7.025", 7.025e6, 150, 0, 0.3f, 0.0f, "text_decoder" },
+            { "RTTY 45 Bd on 14.085", 14.085e6, 400, 45.45, 0.02f, 0.0f, "text_decoder" },
+            { "NFM voice stays NFM", 145.500e6, 12000, 0, 0.02f, 0.0f, "radio:NFM" },
+            { "Airband AM stays AM", 125.0e6, 6000, 0, 0.4f, 0.5f, "radio:AM" },
+            { "VHF carrier has no decoder", 145.500e6, 200, 0, 0.0f, 0.95f, "" },
+            // Seen on air with an RTL-SDR: crystal spurs and narrow carriers were called "AM voice"
+            { "RTL-SDR spur on 432.000", 432.0e6, 879, 0, 0.3f, 0.5f, "" },
+            { "RTL-SDR spur on 446.400", 446.3999e6, 1000, 0, 0.3f, 0.5f, "" },
+            { "Airband spur on 120.000, noise line", 120.0e6, 879, 1500, 0.3f, 0.5f, "" },
+            { "Narrow UHF carrier is not voice", 457.5449e6, 1000, 0, 0.3f, 0.5f, "" },
+            { "Narrow airband carrier stays AM", 130.9258e6, 900, 0, 0.3f, 0.5f, "radio:AM" },
+        };
+        for (const auto& k : cases) {
+            Features ft;
+            ft.bandwidthHz = k.bw;
+            ft.envelopeCv = k.cv;
+            ft.carrierRatio = k.carrier;
+            ft.symbolRate = k.rs;
+            ft.fskLevels = k.rs > 0 && k.cv < 0.1f ? 2 : 0;
+            Classification c = classify(ft, k.fHz);
+            bool ok = c.decoder == k.decoder;
+            printf("  %s %-28s -> %s (%s)\n", ok ? "ok  " : "FAIL", k.what, c.label.c_str(), c.decoder.empty() ? "no decoder" : c.decoder.c_str());
+            if (!ok) { failures++; }
+        }
+    }
+
+    // Seen on air: a DMR beacon (185 ms bursts every 2 s) and a weak 1600 Bd wide-shift pager
+    {
+        printf("Bursty and weak FSK (from real-signal testing)\n");
+        auto run = [&](const char* what, const std::function<void(Scene&)>& build, const std::function<bool(const std::string&)>& want, double f) {
+            Analyzer an;
+            for (int p = 0; p < 4; p++) {
+                Scene s(f + 300e3);
+                build(s);
+                s.noise(0.01);
+                an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+            }
+            int near = 0;
+            std::string label;
+            for (const auto& t : an.signals()) {
+                if (std::abs(t.freqHz - f) < 8e3) {
+                    near++;
+                    label = t.cls.label;
+                }
+            }
+            bool ok = near == 1 && want(label);
+            printf("  %s %-40s -> %d signal(s), %s\n", ok ? "ok  " : "FAIL", what, near, label.c_str());
+            if (!ok) { failures++; }
+        };
+        // DMR on for 70 ms of each 200 ms capture: the gaps must not make it look amplitude-modulated
+        run("DMR burst, on 35% of the window", [](Scene& s) {
+            addDmr(s, 456.99e6, 0.05);
+            size_t a = s.x.size() / 4, b = a + (size_t)(0.35 * s.x.size());
+            for (size_t i = 0; i < s.x.size(); i++) {
+                if (i < a || i >= b) { s.x[i] = 0; }
+            }
+        }, [](const std::string& l) { return l == "DMR / P25"; }, 456.99e6);
+        // 1600 Bd, +-4.8 kHz 2FSK (FLEX-like): at low SNR its two tones show up as two narrow peaks
+        for (double amp : { 0.004, 0.008 }) {
+            char what[64];
+            snprintf(what, sizeof(what), "1600 Bd +-4.8 kHz pager, amplitude %.3f", amp);
+            run(what, [amp](Scene& s) {
+                int sps = 20;
+                auto v = fskFreqs(1600, sps, (size_t)(s.dur * 1600) + 4, [&]() { return randInt(2) ? 4800.0 : -4800.0; }, 0.1);
+                addFm(s, 153.025e6, amp, [&](double t) { return sampleAt(v, 1600.0 * sps, t); });
+            }, [](const std::string& l) { return l.find("pager") != std::string::npos || l.find("FSK") != std::string::npos; }, 153.025e6);
+        }
+    }
+
+    // Band scan: step across 386-394 MHz in 2 MS/s windows and merge everything into one band map
+    {
+        printf("Band scan (386-394 MHz)\n");
+        auto centres = scanCentres(386e6, 394e6, 2e6);
+        bool cover = !centres.empty() && centres.front() - 0.8e6 <= 386e6 + 1 && centres.back() + 0.8e6 >= 394e6 - 1;
+        for (size_t i = 1; i < centres.size(); i++) { cover = cover && centres[i] - centres[i - 1] <= 1.6e6 + 1; }
+        printf("  %s %zu windows cover the range\n", cover ? "ok  " : "FAIL", centres.size());
+        if (!cover) { failures++; }
+
+        struct Sig { double f; const char* label; std::function<void(Scene&, double)> add; };
+        std::vector<Sig> sigs = {
+            { 386.70e6, "TETRA", [](Scene& s, double f) { addTetra(s, f, 0.05); } },
+            { 388.30e6, "DMR / P25", [](Scene& s, double f) { addDmr(s, f, 0.05); } },
+            { 389.95e6, "NFM voice", [](Scene& s, double f) { addNfmVoice(s, f, 0.04); } },
+            { 391.60e6, "POCSAG pager", [](Scene& s, double f) { addPocsag(s, f, 0.05); } },
+            { 393.40e6, "TETRA", [](Scene& s, double f) { addTetra(s, f, 0.05); } },
+        };
+        BandMap map;
+        std::vector<double> allCentres;
+        for (int sweep = 0; sweep < 2; sweep++) {
+            for (double c : scanCentres(386e6, 394e6, 2e6, 0.8, sweep)) {
+                allCentres.push_back(c);
+                Analyzer an;
+                for (int p = 0; p < 3; p++) {
+                    Scene s(c);
+                    for (auto& g : sigs) {
+                        if (std::abs(g.f - c) < 0.9e6) { g.add(s, g.f); }
+                    }
+                    s.add(c, [](double) { return cf(0.03f, 0.0f); });   // receiver DC spike
+                    s.noise(0.01);
+                    an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+                    map.addPass(an.signals(), c, s.fs, sweep * 100.0 + p, sweep);
+                }
+            }
+        }
+        for (const auto& e : map.entries()) {
+            printf("    %9.4f MHz  %-22s %3.0f dB  hits %d sweeps %d\n", e.freqHz / 1e6, e.cls.label.c_str(), e.bestSnrDb, e.hits, e.sweepsSeen);
+        }
+        for (auto& g : sigs) {
+            int n = 0;
+            const MapEntry* m = nullptr;
+            for (const auto& e : map.entries()) {
+                if (std::abs(e.freqHz - g.f) < 10e3) {
+                    n++;
+                    m = &e;
+                }
+            }
+            // A signal on a window centre is skipped in that sweep; every other signal is seen in both
+            bool onCentre = false;
+            for (double c : allCentres) { onCentre = onCentre || std::abs(c - g.f) < 20e3; }
+            bool ok = n == 1 && m->cls.label == g.label && m->sweepsSeen == (onCentre ? 1 : 2);
+            printf("  %s %.4f MHz: expected one %-14s got %d entr%s%s%s\n", ok ? "ok  " : "FAIL", g.f / 1e6, g.label, n, n == 1 ? "y " : "ies",
+                   m ? m->cls.label.c_str() : "", "");
+            if (!ok) { failures++; }
+        }
+        int spikes = 0, confident = 0;
+        for (const auto& e : map.entries()) {
+            bool known = false;
+            for (auto& g : sigs) { known = known || std::abs(e.freqHz - g.f) < 10e3; }
+            for (double c : allCentres) { spikes += !known && std::abs(e.freqHz - c) < 3000.0; }
+            if (!known && e.cls.confidence > 0.3f) { confident++; }
+        }
+        bool ok = spikes == 0 && confident == 0;
+        printf("  %s %d DC spikes and %d confident phantom signals in the map\n", ok ? "ok  " : "FAIL", spikes, confident);
+        if (!ok) { failures++; }
+        // A range narrower than one window: a signal right on its centre must still be mapped on the odd sweep
+        {
+            double lo = 433.0e6, hi = 434.5e6, f = (lo + hi) / 2.0;
+            BandMap m1;
+            bool covered = true;
+            for (int sweep = 0; sweep < 2; sweep++) {
+                auto cs = scanCentres(lo, hi, 2e6, 0.8, sweep);
+                covered = covered && !cs.empty() && cs.front() - 0.8e6 <= lo + 1 && cs.back() + 0.8e6 >= hi - 1;
+                for (size_t i = 1; i < cs.size(); i++) {
+                    // the windows overlap, and each centre (DC spike) is well inside its neighbour
+                    covered = covered && cs[i] - cs[i - 1] <= 0.8e6 - 50e3;
+                }
+                for (double c : cs) {
+                    Analyzer an;
+                    for (int p = 0; p < 3; p++) {
+                        Scene s(c);
+                        if (std::abs(f - c) < 0.9e6) { addPocsag(s, f, 0.05); }
+                        s.add(c, [](double) { return cf(0.03f, 0.0f); });
+                        s.noise(0.01);
+                        an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+                        m1.addPass(an.signals(), c, s.fs, sweep * 100.0 + p, sweep);
+                    }
+                }
+            }
+            int n = 0;
+            for (const auto& e : m1.entries()) { n += std::abs(e.freqHz - f) < 10e3; }
+            bool ok1 = covered && n == 1;
+            printf("  %s single-window range: centre signal mapped on the shifted sweep (%d entr%s)\n", ok1 ? "ok  " : "FAIL", n, n == 1 ? "y" : "ies");
+            if (!ok1) { failures++; }
+        }
+
+        std::string csv = "bandmap_test.csv";
+        bool wrote = map.writeCsv(csv);
+        printf("  %s CSV export\n", wrote ? "ok  " : "FAIL");
+        if (!wrote) { failures++; }
     }
 
     if (failures) {

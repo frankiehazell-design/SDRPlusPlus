@@ -241,6 +241,110 @@ HackRF IQ --> FFT (shared with waterfall) --> channel detector --> per-channel V
 - **RS41 weather data.** `radiosonde_decoder/src/sonde/ptu.cpp` collects the 51 calibration fragments (CRC-checked), then turns the PTU counts into temperature (reference-resistor ratio and calibration polynomial), humidity (capacitance, pressure and sensor-temperature corrections, Hyland-Wexler saturation ratio) and pressure (RS41-SGP sensor, otherwise the standard atmosphere at the GPS altitude, labelled as estimated). Formulas follow the open rs1729 decoder; the test uses synthetic calibration, so real-sonde accuracy is still to be confirmed.
 - **APT calibration and false colour.** The decoder finds the 128-line telemetry frame (wedges 1-9 correlated against the staircase), maps each channel through the wedge staircase (piecewise linear, removes detector non-linearity), names the AVHRR channel from wedge 16, and offers a "False colour (A + B)" view and colour PNG. Test: calibration error 0.0005 directly and 0.004 through the radio path.
 
+### Band scanner and band map (`signal_identifier`)
+
+- **What it does:** steps the receiver across a range (for example 87.5–108 MHz, or 25–1700 MHz for everything), runs the identifier at each step, and builds a **Band Map** of every signal it has seen: frequency, width, best SNR, label, how often it was heard and when.
+- **Steps:** each window uses the middle 80% of the sample rate. Odd sweeps are shifted half a step, so a signal that sat on a window centre (the DC spike) is seen clear of it next time. Signals within 3 kHz of the centre are ignored, as is the spike itself.
+- **Merging:** detections within max(3 kHz, half the signal's width) are the same signal. The most confident label is kept, and a label a decoder backs up wins ties.
+- **Band Map window:**
+  - An overview strip of bars sized by SNR and coloured by group (decoder, voice, digital, carrier, unknown); click a bar to tune.
+  - A filter box and a "hide carriers and unsure" option.
+  - A sortable table with Go / Listen / Decode buttons per signal.
+  - Export to `<root>/bandmaps/bandmap_*.csv`.
+- **Presets:** FM broadcast, airband, VHF 2 m and marine, UHF 380–470, ISM 433, everything.
+- **Test:** a synthetic 386–394 MHz scan with TETRA, DMR, NFM and POCSAG (one sitting on a window centre) plus DC spikes. Every signal gives exactly one entry with the right label, with no spike or phantom entries, and the CSV export works.
+
+### `text_decoder` (built: CW, RTTY, PSK31)
+
+- **Front end:** a 3 kHz VFO at 8 kHz. A tone finder locks onto the strongest tone, and decoding runs only while locked, so noise never prints. On lock, the buffered audio is replayed so the first characters aren't lost.
+- **CW:**
+  - Envelope from an 80-sample boxcar at 1 kHz.
+  - On/off thresholds from the 25th and 90th percentiles of the last 2 s.
+  - Adaptive speed (15–200 ms dots). A silent pass first learns the speed, so the first character is right.
+- **RTTY:**
+  - Mark and space correlators, with start-bit timing.
+  - ITA2 letters and US-TTY figures.
+  - Baud rates 45.45, 50, 75 and 100; shifts 170, 425, 450 and 850 Hz; a reverse option.
+- **PSK31:** differential BPSK detection, symbol timing from 32 energy bins, fine frequency tracking, and Varicode (table checked against the published list).
+- **Tests:**
+  - CW at 12, 20 and 30 WPM, and a 15→28 WPM speed change.
+  - RTTY in four configurations.
+  - PSK31 off-centre.
+  - Character errors at 6 dB SNR (3 kHz): 0% for all three. At 3 dB: CW 30%, RTTY 11–20%, PSK31 15%.
+  - Noise prints nothing.
+  - `text_test --wav` writes a 14.080 MHz recording.
+- **Receivers:** HF needs a receiver that covers it (HackRF, or RTL-SDR in direct sampling or with an upconverter).
+
+### `image_decoder` (built: SSTV and weather fax)
+
+- **Front end:** 48 kHz IQ, USB (HF) or FM (VHF, for example the ISS on 145.800 MHz). The audio is followed as an instantaneous frequency (1500 Hz = black, 2300 Hz = white).
+- **SSTV:**
+  - VIS code detection (even parity).
+  - Modes: Martin 1/2, Scottie 1/2/DX, Robot 36, PD 50/90/120/160/180/240.
+  - Line syncs are found on their falling edge. A least-squares fit through the syncs measures the slant (transmitter clock error, in ppm) and straightens the picture.
+  - "Start now" decodes without a VIS code.
+- **Weather fax (HF fax):**
+  - Start tone (300 Hz) and stop tone (450 Hz).
+  - Phasing lines set the left edge; 60/90/120/240 LPM; manual slant correction.
+- **Output:** pictures are saved as PNG to `<root>/sstv` or `<root>/wefax`.
+- **Tests:**
+  - Every SSTV mode family, with clock errors up to ±120 ppm (the measured slant is within 1–2 ppm). Typical pixel error is 5–19/255 at 12–20 dB.
+  - Fax at 20 dB and at 10 dB with +50 ppm.
+  - No false starts from noise.
+  - `image_test --wav` writes ISS-style SSTV and HF fax recordings.
+
+### `dsc_decoder` (built: marine VHF DSC, channel 70)
+
+- **Standard:** written from ITU-R M.493-16 (Annex 1).
+  - FM carrying 1200 bit/s FSK: 2100 Hz is B (0) and 1300 Hz is Y (1).
+  - 10-bit characters: 7 information bits sent least significant first, then 3 check bits giving the count of B bits.
+  - Each character is sent twice (DX and RX, four characters apart). Phasing is DX 125 against RX 111…104.
+  - Even-parity error-check character.
+- **Receiver:**
+  - The FM discriminator feeds two one-bit tone correlators.
+  - Bit timing is steered only by clean tones, so a noise burst can't slip it.
+  - Character sync comes from phasing patterns (DX-RX-DX or RX-DX-RX).
+  - A character that fails its check bits is taken from its repeat. A call with a character lost in both copies is shown with "ECC BAD".
+- **Decodes:**
+  - Calls: distress (nature, position, UTC time); distress acknowledgements and relays (the ship in distress); all-ships, individual, group and geographic-area calls (category, telecommands, proposed channel).
+  - MMSI numbers with their country (from the first three digits), coast stations and groups.
+- **UI:**
+  - Tune button for 156.525 MHz.
+  - Calls table, newest first; red for distress, orange for urgency, yellow for safety.
+  - Log to `<root>/dsc/dsc_log.csv`.
+- **Tests:**
+  - The code table matches ITU Table A1-1.
+  - Five call types decode.
+  - +100 ppm clock error.
+  - A 25 ms noise burst is repaired from the repeats.
+  - 20/20 calls at 9 dB CNR (16 kHz), 7/20 at 6 dB, never a wrong call with a good ECC.
+  - 60 s of noise gives nothing.
+  - `dsc_test --wav` writes a 156.525 MHz recording.
+- **Not done:** MF/HF DSC (100 Bd), and checking against a real recording.
+
+### `vdl2_decoder` (built: VDL Mode 2 aircraft datalink)
+
+- **Layers:** D8PSK at 10 500 symbols/s, then scrambler, header FEC, Reed-Solomon RS(255,249) with block interleaving, HDLC, and AVLC frames. ACARS inside AVLC (`FF FF 01` prefix) is parsed and CRC-checked with the ACARS decoder's own block parser.
+- **Sources:** the parameters (sync sequence, Gray mapping, header parity matrix, scrambler seed and polynomial, RS field 0x187 with first root 120, short-block parity counts, address packing) follow the open-source dumpvdl2 decoder. The ICAO text itself was not available, so they have only been checked against our own encoder.
+- **Receiver:**
+  - A 10 kHz low-pass at 105 kS/s.
+  - A 15-symbol differential correlator on the synchronisation sequence. It needs signal across the whole window, so burst edges can't fake a match, and it waits a symbol and a half for the true peak.
+  - The frequency offset comes from the correlator phase.
+  - Per symbol: differential detection with frequency tracking, and Gardner timing.
+- **UI:**
+  - Channel list (136.975 common; 136.875, 136.775, 136.725 and 136.825 regional).
+  - Message table: aircraft ICAO address, up/down direction, registration and flight, ACARS label and meaning, text and level.
+  - Counts of aircraft and ground stations; "ACARS only" filter.
+  - Log to `<root>/vdl2/vdl2_log.csv`.
+- **Tests:**
+  - RS corrects 3 errors, and erasures plus errors in shortened blocks.
+  - Every single-bit header error is fixed.
+  - The AVLC FCS rejects corruption.
+  - A 3-frame, 2-block burst at ±2500 Hz and ±100 ppm.
+  - Es/N0 24/22 dB: 100% of frames; 20 dB: 97%; 18 dB: 11%. That is the limit of differential 8PSK, and real reception needs a good outdoor antenna.
+  - 20 s of noise gives no frames.
+  - `vdl2_test --wav` writes a 136.975 MHz recording.
+
 ### Learned classifier
 
 `signal_identifier/src/sigid/learned.cpp` is a small neural network (19 measurements, 32 tanh hidden units, 11 outputs) that names the modulation family: CW, AM, NFM, WFM, 2FSK, 4FSK, GMSK, pi/4-DQPSK, QPSK, SSB, OOK. Three measurements were added for it (envelope kurtosis, frequency kurtosis, spectral flatness). `test/sigid_train.cpp` generates randomised signals of each family (baud rate, deviation, filter roll-off, level, offset), runs them through the real Analyzer and writes `model_weights.h`. Retrain with:
@@ -250,6 +354,24 @@ sigid_train 400 src\sigid\model_weights.h
 ```
 
 Held-out accuracy is 99.9% and 97.4% on weaker signals with an unseen seed, but all of it is synthetic: expect lower figures on real signals until it is retrained with recordings. The rules still choose the protocol (frequency, symbol rate); the model adds "[model: 4FSK 97%]" to the details, raises confidence when it agrees, lowers it when it strongly disagrees, and labels signals the rules could not (for example "QPSK digital", "SSB voice", "OOK bursts").
+
+### Real-signal testing (December 2026, RTL-SDR in the UK)
+
+Each decoder's code was fed IQ recorded off air, channelised the way an SDR++ VFO does it:
+
+- TETRA: 4 carriers locked, about 1,200–1,400 good blocks each and at most 1 failure. Cell information is consistent across carriers (a secondary carrier names the main carrier of the same cell).
+- DMR: 95 events in 30 s from a beacon (185 ms bursts every 1.9 s), metadata only.
+- ADS-B: 49 CRC-checked extended squitters from 2 aircraft in 30 s.
+- ISM 433: a few unknown FSK and OOK bursts, no known sensors nearby.
+- VDL2, ACARS and AIS: nothing strong enough to decode at this site. Airband bursts stayed under 9 dB even at full gain. No false messages came out of the noise.
+
+The band survey found three identifier mistakes, now fixed and covered by tests:
+
+- **RTL-SDR spurs**: the dongle's 28.8 MHz crystal puts carriers on exact multiples of 4.8 MHz (120.0, 388.8, 403.2, 417.6, 432.0, 446.4, 456.0, 460.8 MHz). They were labelled "AM voice"; narrow carriers there are now "Carrier / CW, possibly the receiver's own spur". Narrow AM-like carriers outside the airband are carriers, not voice.
+- **Bursty signals**: a DMR beacon on for only part of the analysis window looked amplitude-modulated (envelope measured across the gaps), so it came out as "pi/4-DQPSK". Features are now measured over the longest stretch where the signal is on, when it is on for less than 80% of the window.
+- **Wide-shift FSK pagers**: a weak 1600 Bd ±4.8 kHz pager appeared as two narrow "AM" signals, one per tone. Pairs of narrow signals 2.5–12.5 kHz apart are now also tried as one channel, and kept merged only if that classifies as FSK. At low SNR, a discriminator symbol line with no carrier now goes to the FSK rate rules (FLEX at 1600 Bd).
+
+Still open: a short survey dwell (0.6 s a step) misses pagers that transmit every couple of seconds, and a cluster of weak, unclassified signals around 382–385 MHz is unexplained.
 
 ## Legal note
 

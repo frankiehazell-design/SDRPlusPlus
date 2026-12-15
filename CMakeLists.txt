@@ -58,6 +58,10 @@ option(OPT_BUILD_RADIOSONDE_DECODER "Build the RS41 radiosonde decoder (no depen
 option(OPT_BUILD_DMR_DECODER "DMR / dPMR / NXDN metadata decoder" ON)
 option(OPT_BUILD_ISM_DECODER "433/868 MHz OOK sensor decoder" ON)
 option(OPT_BUILD_APT_DECODER "NOAA APT weather image decoder" ON)
+option(OPT_BUILD_TEXT_DECODER "Morse, RTTY and PSK31 text decoder" ON)
+option(OPT_BUILD_IMAGE_DECODER "SSTV and weather fax picture decoder" ON)
+option(OPT_BUILD_DSC_DECODER "Marine VHF DSC decoder" ON)
+option(OPT_BUILD_VDL2_DECODER "VDL Mode 2 aircraft datalink decoder" ON)
 option(OPT_BUILD_ATV_DECODER "Build ATV decoder (no dependencies required)" ON)
 option(OPT_BUILD_TETRA_DECODER "Build the TETRA cell broadcast decoder (no dependencies required)" ON)
 option(OPT_BUILD_DAB_DECODER "Build the DAB/DAB+ decoder (no dependencies required)" OFF)
@@ -309,6 +313,22 @@ endif (OPT_BUILD_ISM_DECODER)
 if (OPT_BUILD_APT_DECODER)
 add_subdirectory("decoder_modules/apt_decoder")
 endif (OPT_BUILD_APT_DECODER)
+
+if (OPT_BUILD_TEXT_DECODER)
+add_subdirectory("decoder_modules/text_decoder")
+endif (OPT_BUILD_TEXT_DECODER)
+
+if (OPT_BUILD_IMAGE_DECODER)
+add_subdirectory("decoder_modules/image_decoder")
+endif (OPT_BUILD_IMAGE_DECODER)
+
+if (OPT_BUILD_DSC_DECODER)
+add_subdirectory("decoder_modules/dsc_decoder")
+endif (OPT_BUILD_DSC_DECODER)
+
+if (OPT_BUILD_VDL2_DECODER)
+add_subdirectory("decoder_modules/vdl2_decoder")
+endif (OPT_BUILD_VDL2_DECODER)
 
 if (OPT_BUILD_TETRA_DECODER)
 add_subdirectory("decoder_modules/tetra_decoder")

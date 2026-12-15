@@ -46,7 +46,55 @@ namespace sigid {
         };
         std::vector<Result> results;
         int analysed = 0;
-        for (const auto& d : dets) {
+
+        // Wide-shift FSK with slow symbols (pagers) shows up as two narrow tones with a gap between them.
+        // Try each such pair as one channel and keep the merge only when the result is FSK: two unrelated
+        // carriers beat against each other, so together they never look like a constant-envelope FSK signal.
+        std::vector<bool> used(dets.size(), false);
+        auto fskLabel = [](const std::string& l) {
+            for (const char* k : { "FSK", "pager", "DMR", "NXDN", "RTTY", "GMSK" }) {
+                if (l.find(k) != std::string::npos) { return true; }
+            }
+            return false;
+        };
+        // Pair tries have their own small budget so that, in a crowded band, they never take
+        // feature analysis away from the signals themselves (only a kept merge counts as analysed)
+        int pairTries = 0;
+        const int MAX_PAIR_TRIES = 4;
+        for (size_t i = 0; i < dets.size() && pairTries < MAX_PAIR_TRIES; i++) {
+            for (size_t j = i + 1; j < dets.size() && !used[i] && pairTries < MAX_PAIR_TRIES; j++) {
+                const Detection &a = dets[i], &b = dets[j];
+                if (used[j] || a.bandwidthHz > 4000.0 || b.bandwidthHz > 4000.0) { continue; }
+                double sep = std::abs(a.offsetHz - b.offsetHz);
+                if (sep < 2500.0 || sep > 12500.0 || std::abs(a.snrDb - b.snrDb) > 4.0f) { continue; }
+                pairTries++;
+                Detection m;
+                double lo = std::min(a.offsetHz - a.bandwidthHz / 2, b.offsetHz - b.bandwidthHz / 2);
+                double hi = std::max(a.offsetHz + a.bandwidthHz / 2, b.offsetHz + b.bandwidthHz / 2);
+                m.offsetHz = (lo + hi) / 2;
+                m.bandwidthHz = hi - lo;
+                // Mean in-band power over the floor across the merged band (the gap adds bandwidth, not power)
+                double p = std::pow(10.0, a.snrDb / 10.0) * a.bandwidthHz + std::pow(10.0, b.snrDb / 10.0) * b.bandwidthHz;
+                m.snrDb = (float)(10.0 * std::log10(p / m.bandwidthHz));
+                m.peakDb = std::max(a.peakDb, b.peakDb);
+                double chRate = 0.0;
+                auto ch = extractChannel(x, len, fs, m.offsetHz, m.bandwidthHz, chRate);
+                Result r;
+                r.freq = centerFreqHz + m.offsetHz;
+                r.det = m;
+                r.analysed = true;
+                r.feat = extractFeatures(ch, chRate, m);
+                r.cls = classify(r.feat, r.freq);
+                if (!fskLabel(r.cls.label)) { continue; }
+                analysed++;
+                used[i] = used[j] = true;
+                results.push_back(r);
+            }
+        }
+
+        for (size_t di = 0; di < dets.size(); di++) {
+            if (used[di]) { continue; }
+            const Detection& d = dets[di];
             Result r;
             r.freq = centerFreqHz + d.offsetHz;
             r.det = d;

@@ -126,16 +126,78 @@ namespace sigid {
         }
     }
 
-    Features extractFeatures(const std::vector<cf>& chIn, double fs, const Detection& det) {
+    // Bursty transmitters (DMR beacons, pagers, AIS, data bursts) are often on for only part of the window.
+    // Measuring across the gaps makes a constant-envelope FSK signal look amplitude-modulated, so when the
+    // signal is on for less than 80% of the window, keep only its longest stretch of being on.
+    // Returns false (and leaves `seg` alone) when the whole window should be used.
+    static bool longestBurst(const std::vector<cf>& x, double fs, std::vector<cf>& seg, double& snrOnDb) {
+        size_t n = x.size();
+        size_t w = std::max<size_t>(16, (size_t)(fs * 0.002));   // ~2 ms power smoothing
+        if (n < 4 * w) { return false; }
+        std::vector<float> ps(n);
+        double run = 0.0;
+        for (size_t k = 0; k < n; k++) {
+            run += std::norm(x[k]);
+            if (k >= w) { run -= std::norm(x[k - w]); }
+            ps[k] = (float)(run / (double)std::min(k + 1, w));
+        }
+        float hi = percentile(ps, 0.95);
+        float thr = hi * 0.25f;   // 6 dB below the burst level
+        size_t on = 0, bestStart = 0, bestLen = 0, curStart = 0, curLen = 0;
+        double offSum = 0.0;
+        size_t offN = 0;
+        for (size_t k = 0; k < n; k++) {
+            bool v = ps[k] > thr;
+            if (v) {
+                on++;
+                if (!curLen) { curStart = k; }
+                curLen++;
+                if (curLen > bestLen) {
+                    bestLen = curLen;
+                    bestStart = curStart;
+                }
+            }
+            else {
+                curLen = 0;
+                if (ps[k] < hi * 0.05f) {   // clearly off: noise only
+                    offSum += ps[k];
+                    offN++;
+                }
+            }
+        }
+        double share = (double)on / n;
+        // Continuous, or no clear off part, or the burst is too short to analyse
+        if (share >= 0.8 || offN < 2 * w || bestLen < 512) { return false; }
+        // The smoothed power trails the signal by up to w samples: trim that much at both ends
+        // (also drops the transmitter's power ramps)
+        size_t a = bestStart + w, b = bestStart + bestLen;
+        b = b > w ? b - w : 0;
+        if (b <= a + 512) { return false; }
+        seg.assign(x.begin() + a, x.begin() + b);
+        double onP = 0.0;
+        for (const auto& v : seg) { onP += std::norm(v); }
+        onP /= seg.size();
+        double noise = offSum / offN;
+        snrOnDb = 10.0 * std::log10(std::max(1e-3, (onP - noise) / std::max(noise, 1e-30)) + 1.0);
+        return true;
+    }
+
+    Features extractFeatures(const std::vector<cf>& chAll, double fs, const Detection& det) {
         Features f;
         f.bandwidthHz = det.bandwidthHz;
         f.snrDb = det.snrDb;
-        size_t n = chIn.size();
-        if (n < 512) { return f; }
+        if (chAll.size() < 512) { return f; }
 
-        // In-channel SNR after the channel filter (noise bandwidth ~1.2x the detected width)
-        double snrLin = std::pow(10.0, det.snrDb / 10.0);
-        double snrCh = std::max(0.05, (snrLin - 1.0) / 1.2);
+        std::vector<cf> burst;
+        double snrOnDb = det.snrDb;
+        bool gated = longestBurst(chAll, fs, burst, snrOnDb);
+        const std::vector<cf>& chIn = gated ? burst : chAll;
+        size_t n = chIn.size();
+
+        // In-channel SNR after the channel filter (noise bandwidth ~1.2x the detected width).
+        // For a burst, the SNR while it is on (measured against the gaps) is what shapes its envelope.
+        double snrLin = std::pow(10.0, (gated ? snrOnDb : det.snrDb) / 10.0);
+        double snrCh = std::max(0.05, (snrLin - 1.0) / (gated ? 1.0 : 1.2));
         f.envelopeCvNoise = (float)std::sqrt(1.0 / (2.0 * snrCh));
 
         // Remove the residual frequency offset (mean instantaneous frequency)

@@ -183,6 +183,14 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["moduleInstances"]["ISM Sensor Decoder"]["enabled"] = false;
     defConfig["moduleInstances"]["NOAA APT Decoder"]["module"] = "apt_decoder";
     defConfig["moduleInstances"]["NOAA APT Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["Text Decoder"]["module"] = "text_decoder";
+    defConfig["moduleInstances"]["Text Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["SSTV / Fax Decoder"]["module"] = "image_decoder";
+    defConfig["moduleInstances"]["SSTV / Fax Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["DSC Decoder"]["module"] = "dsc_decoder";
+    defConfig["moduleInstances"]["DSC Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["VDL2 Decoder"]["module"] = "vdl2_decoder";
+    defConfig["moduleInstances"]["VDL2 Decoder"]["enabled"] = false;
     defConfig["moduleInstances"]["Airspy Source"]["module"] = "airspy_source";
     defConfig["moduleInstances"]["Airspy Source"]["enabled"] = true;
     defConfig["moduleInstances"]["AirspyHF+ Source"]["module"] = "airspyhf_source";
