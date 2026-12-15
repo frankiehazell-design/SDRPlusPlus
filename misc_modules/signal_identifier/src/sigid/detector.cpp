@@ -1,6 +1,73 @@
 #include "sigid.h"
+#include <algorithm>
+#include <cmath>
 
 namespace sigid {
+    namespace {
+        // Welch PSD without the segments where an impulse lifted a large part of the band at once
+        std::vector<float> welchPsdNoImpulses(const cf* x, size_t len, size_t fftSize, double fs, int& dropped) {
+            dropped = 0;
+            const size_t hop = fftSize / 2;
+            size_t nseg = 0;
+            for (size_t start = 0; start + fftSize <= len && nseg < 512; start += hop) { nseg++; }
+            if (nseg < 8) { return welchPsd(x, len, fftSize); }
+            FFT fft(fftSize);
+            auto win = hannWindow(fftSize);
+            std::vector<cf> buf(fftSize);
+            std::vector<float> seg(nseg * fftSize);
+            for (size_t k = 0; k < nseg; k++) {
+                for (size_t i = 0; i < fftSize; i++) { buf[i] = x[k * hop + i] * win[i]; }
+                fft.forward(buf.data());
+                for (size_t i = 0; i < fftSize; i++) { seg[k * fftSize + i] = std::norm(buf[i]); }
+            }
+            // Typical level of each bin across the segments
+            std::vector<float> med(fftSize), col(nseg);
+            for (size_t i = 0; i < fftSize; i++) {
+                for (size_t k = 0; k < nseg; k++) { col[k] = seg[k * fftSize + i]; }
+                std::nth_element(col.begin(), col.begin() + nseg / 2, col.end());
+                med[i] = col[nseg / 2] + 1e-30f;
+            }
+            // In noise about 1.6% of bins exceed 6x their median; an impulse lifts 10-40% of them. Real impulses
+            // (recorded at 383 MHz) raise 1-2 segments in a row, about 3 ms; a real signal that switches on raises
+            // a run as long as itself, and the shortest bursts that matter (a TETRA slot) last 14 ms. So a run of
+            // raised segments lasting 12 ms or more is a signal and is kept. Segments overlap by half, so the
+            // neighbours of an impulse segment carry part of the impulse too.
+            std::vector<char> hit(nseg, 0), bad(nseg, 0);
+            for (size_t k = 0; k < nseg; k++) {
+                size_t hi = 0;
+                for (size_t i = 0; i < fftSize; i++) { hi += seg[k * fftSize + i] > 6.0f * med[i]; }
+                hit[k] = hi > fftSize / 12;
+            }
+            const size_t longRun = (size_t)std::ceil(0.012 * fs / (double)hop);
+            for (size_t k = 0; k < nseg;) {
+                if (!hit[k]) {
+                    k++;
+                    continue;
+                }
+                size_t e = k;
+                while (e < nseg && hit[e]) { e++; }
+                if (e - k >= longRun) { std::fill(hit.begin() + k, hit.begin() + e, 0); }
+                k = e;
+            }
+            for (size_t k = 0; k < nseg; k++) {
+                bad[k] = hit[k] || (k > 0 && hit[k - 1]) || (k + 1 < nseg && hit[k + 1]);
+                dropped += bad[k];
+            }
+            // Mostly "impulses" means a real wideband burst filling the window: keep everything
+            if ((size_t)dropped * 2 > nseg) { dropped = 0; }
+            std::vector<double> acc(fftSize, 0.0);
+            size_t used = 0;
+            for (size_t k = 0; k < nseg; k++) {
+                if (dropped && bad[k]) { continue; }
+                for (size_t i = 0; i < fftSize; i++) { acc[i] += seg[k * fftSize + i]; }
+                used++;
+            }
+            std::vector<float> shifted(fftSize);
+            for (size_t i = 0; i < fftSize; i++) { shifted[(i + fftSize / 2) % fftSize] = (float)(acc[i] / used); }
+            return shifted;
+        }
+    }
+
     std::vector<Detection> detectSignals(const cf* x, size_t len, double fs, const DetectorConfig& cfg) {
         std::vector<Detection> out;
         size_t fftSize = nextPow2((size_t)std::max(1.0, fs / cfg.resolutionHz));
@@ -8,7 +75,8 @@ namespace sigid {
         while (fftSize > 256 && fftSize * 8 > len) { fftSize >>= 1; }
         if (len < fftSize * 2) { return out; }
 
-        std::vector<float> psd = welchPsd(x, len, fftSize);
+        int impulseSegments = 0;
+        std::vector<float> psd = cfg.rejectImpulses ? welchPsdNoImpulses(x, len, fftSize, fs, impulseSegments) : welchPsd(x, len, fftSize);
         double binHz = fs / (double)fftSize;
 
         // Noise floor: 25th percentile of blocks of bins, linearly interpolated.

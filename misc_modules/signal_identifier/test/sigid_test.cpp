@@ -101,6 +101,146 @@ int main(int argc, char** argv) {
         addNfmVoice(s, 389.900e6, 0.04);
     }, { { 390.2125e6, "TETRA" }, { 389.600e6, "DMR / P25" }, { 390.600e6, "POCSAG pager" }, { 389.900e6, "NFM voice" } });
 
+    runScene("LoRa (868 MHz)", 868.3e6, [](Scene& s) {
+        addLora(s, 868.1e6, 0.05, 7, 125000);
+        addLora(s, 868.5e6, 0.05, 9, 125000);
+        addLora(s, 868.8e6, 0.03, 8, 250000, true);
+    }, { { 868.1e6, "LoRa" }, { 868.5e6, "LoRa" }, { 868.8e6, "LoRa" } });
+    {
+        // Spreading factor and bandwidth from the sweep rate
+        Analyzer an;
+        for (int p = 0; p < 3; p++) {
+            Scene s(868.3e6);
+            addLora(s, 868.1e6, 0.05, 7, 125000);
+            addLora(s, 868.5e6, 0.05, 10, 125000);
+            s.noise(0.01);
+            an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+        }
+        int ok = 0;
+        for (const auto& sg : an.signals()) {
+            if (std::abs(sg.freqHz - 868.1e6) < 20e3 && sg.cls.details.find("SF7, 125") != std::string::npos) { ok++; }
+            if (std::abs(sg.freqHz - 868.5e6) < 20e3 && sg.cls.details.find("SF10, 125") != std::string::npos) { ok++; }
+        }
+        printf("  %s LoRa spreading factor and bandwidth read from the chirps (SF7 and SF10, 125 kHz)\n", ok == 2 ? "ok  " : "FAIL");
+        if (ok != 2) { failures++; }
+    }
+
+    // Broadband impulses (electrical interference) every 5 ms must not turn into dozens of narrow "signals"
+    {
+        Analyzer an;
+        for (int p = 0; p < 8; p++) {
+            Scene s(383.5e6, 0.25);
+            addNfmVoice(s, 383.2e6, 0.04);
+            s.noise(0.01);
+            for (size_t i = 0; i < s.x.size(); i++) {
+                double t = i / s.fs;
+                if (std::fmod(t + p * 0.0013, 0.005) < 0.0015 && std::fmod(t, 0.02) < 0.012) {
+                    s.x[i] += cf((float)(0.15 * gauss()), (float)(0.15 * gauss()));
+                }
+            }
+            an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+        }
+        int others = 0;
+        bool voice = false;
+        for (const auto& sg : an.signals()) {
+            if (std::abs(sg.freqHz - 383.2e6) < 5e3) { voice = sg.cls.label == "NFM voice"; }
+            else if (sg.timesSeen >= 2) { others++; }
+        }
+        printf("  %s broadband impulses: the NFM signal is still found and %d other signals were reported more than once\n",
+               voice && others == 0 ? "ok  " : "FAIL", others);
+        if (!(voice && others == 0)) { failures++; }
+    }
+
+    // A short real burst wider than 1/12 of the span is a signal, not an impulse: a 250 kHz LoRa packet
+    // (12.5% of a 2 MHz span) on for 80 ms of each 250 ms pass
+    {
+        Analyzer an;
+        for (int p = 0; p < 6; p++) {
+            Scene s(868.0e6, 0.25), lora(868.0e6, 0.25);
+            addLora(lora, 868.3e6, 0.05, 7, 250e3);
+            double t0 = 0.05 + 0.02 * p;
+            for (size_t i = 0; i < s.x.size(); i++) {
+                double t = i / s.fs;
+                if (t > t0 && t < t0 + 0.08) { s.x[i] += lora.x[i]; }
+            }
+            s.noise(0.01);
+            an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+        }
+        std::string got = "(nothing)";
+        for (const auto& sg : an.signals()) {
+            if (std::abs(sg.freqHz - 868.3e6) < 40e3) { got = sg.cls.label; }
+        }
+        bool ok = got == "LoRa";
+        printf("  %s 80 ms LoRa packet, 250 kHz wide in a 2 MHz span: %s (kept, not dropped as an impulse)\n", ok ? "ok  " : "FAIL", got.c_str());
+        if (!ok) { failures++; }
+    }
+
+    // Whole 2400 Bd bursts of 0.1-0.2 s are too short for POCSAG (telemetry, alarms)
+    {
+        Analyzer an;
+        for (int p = 0; p < 6; p++) {
+            Scene s(458.7e6, 0.25);
+            int sps = 20;
+            double t0 = 0.04 + 0.01 * p, len = 0.165;
+            auto v = fskFreqs(2400, sps, (size_t)(s.dur * 2400) + 4, [&]() { return randInt(2) ? 2000.0 : -2000.0; }, 0.1);
+            double phase = 0.0, off = 458.55e6 - s.center;
+            for (size_t i = 0; i < s.x.size(); i++) {
+                double t = i / s.fs;
+                phase += 2 * PI * (off + sampleAt(v, 2400.0 * sps, t)) / s.fs;
+                if (t > t0 && t < t0 + len) { s.x[i] += cf((float)(0.05 * std::cos(phase)), (float)(0.05 * std::sin(phase))); }
+            }
+            s.noise(0.01);
+            an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+        }
+        std::string got = "(nothing)";
+        for (const auto& sg : an.signals()) {
+            if (std::abs(sg.freqHz - 458.55e6) < 5e3) { got = sg.cls.label; }
+        }
+        bool ok = got == "FSK data bursts (telemetry?)";
+        printf("  %s 165 ms bursts of 2400 Bd FSK: %s (not POCSAG)\n", ok ? "ok  " : "FAIL", got.c_str());
+        if (!ok) { failures++; }
+    }
+
+    // A long POCSAG transmission that fades out twice in one pass is still POCSAG: the 90 ms piece between the fades
+    // looks like a whole short burst, but the other passes saw the signal on throughout
+    {
+        Analyzer an;
+        for (int p = 0; p < 6; p++) {
+            Scene s(458.7e6, 0.25);
+            int sps = 20;
+            auto v = fskFreqs(2400, sps, (size_t)(s.dur * 2400) + 4, [&]() { return randInt(2) ? 2000.0 : -2000.0; }, 0.1);
+            double phase = 0.0, off = 458.55e6 - s.center;
+            for (size_t i = 0; i < s.x.size(); i++) {
+                double t = i / s.fs;
+                phase += 2 * PI * (off + sampleAt(v, 2400.0 * sps, t)) / s.fs;
+                bool faded = p == 2 && ((t > 0.03 && t < 0.08) || (t > 0.17 && t < 0.22));
+                if (!faded) { s.x[i] += cf((float)(0.05 * std::cos(phase)), (float)(0.05 * std::sin(phase))); }
+            }
+            s.noise(0.01);
+            an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+        }
+        std::string got = "(nothing)";
+        for (const auto& sg : an.signals()) {
+            if (std::abs(sg.freqHz - 458.55e6) < 5e3) { got = sg.cls.label; }
+        }
+        bool ok = got == "POCSAG pager";
+        printf("  %s 2400 Bd FSK on throughout, with two fades in one pass: %s (still POCSAG)\n", ok ? "ok  " : "FAIL", got.c_str());
+        if (!ok) { failures++; }
+    }
+
+    // 406 MHz distress beacon: carrier, then 400 bit/s +-1.1 rad phase modulation
+    runScene("406 MHz beacon", 406.05e6, [](Scene& s) {
+        s.add(406.028e6, [](double t) {
+            double ph = 0.0;
+            if (t > 0.05) {
+                double u = (t - 0.05) * 400.0;
+                int bit = ((int)u * 2654435761u >> 7) & 1;
+                ph = (bit ? 1.1 : -1.1) * ((u - std::floor(u)) < 0.5 ? 1 : -1);
+            }
+            return cf((float)(0.05 * std::cos(ph)), (float)(0.05 * std::sin(ph)));
+        });
+    }, { { 406.028e6, "406 MHz distress beacon" } });
+
     runScene("Marine scene (162 MHz)", 162.0e6, [](Scene& s) {
         addAis(s, 161.975e6, 0.05);
         addAis(s, 162.025e6, 0.05);

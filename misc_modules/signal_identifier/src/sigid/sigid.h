@@ -22,6 +22,10 @@ namespace sigid {
         double minBandwidthHz = 300.0; // smaller detections are dropped
         double mergeGapHz = 1500.0;    // detections closer than this are merged
         double resolutionHz = 500.0;   // target FFT bin width
+        // Leave out FFT segments hit by broadband impulses (electrical interference): they lift a quarter of the
+        // band at once for a few ms and would otherwise show up as dozens of short-lived narrow "signals".
+        // The analyzer turns this off when 1090 MHz is in view (ADS-B replies are broadband pulses too).
+        bool rejectImpulses = true;
     };
 
     // Welch PSD + rolling noise floor + threshold
@@ -47,6 +51,12 @@ namespace sigid {
         float envKurtosis = 0.0f;     // E[p^2]/E[p]^2 of the instantaneous power: 1 constant, 2 Gaussian, higher for bursts/OOK
         float freqKurtosis = 0.0f;    // E[f^4]/E[f^2]^2 of the instantaneous frequency: ~1 for 2FSK, ~3 for speech/noise
         float spectralFlatness = 0.0f;// geometric / arithmetic mean of the in-band spectrum (1 = flat)
+        float burstSeconds = 0.0f;    // length of a burst that started and ended inside the window (0: none)
+        bool onThroughout = false;    // on for the whole window (no gap at all)
+        // Chirp spread spectrum (LoRa): the instantaneous frequency sweeps linearly across the band and wraps
+        float chirpLinearity = 0.0f;  // share of short steps that rise (or fall) at the common sweep rate
+        double chirpRateHzPerS = 0.0; // sweep rate; negative for down-chirps
+        double chirpSpanHz = 0.0;     // range of frequencies the sweep covers
         // Learned classifier output (filled by classify)
         int learnedFamily = -1;
         float learnedProb = 0.0f;
@@ -104,6 +114,8 @@ namespace sigid {
         struct Track {
             TrackedSignal sig;
             std::vector<std::pair<Classification, float>> votes; // label -> accumulated score
+            int shortBursts = 0;   // passes that saw a whole burst shorter than 0.4 s
+            int onThroughout = 0;  // passes in which the signal never stopped (longer than any telemetry burst)
         };
 
         void update(Track& t, double freq, const Detection& d, const Features* f, const Classification& c);

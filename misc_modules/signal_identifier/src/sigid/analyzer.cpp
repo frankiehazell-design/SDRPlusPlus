@@ -34,7 +34,9 @@ namespace sigid {
         AnalyzerConfig c = getConfig();
 
         // Heavy work happens without holding the lock
-        auto dets = detectSignals(x, len, fs, c.detector);
+        DetectorConfig dc = c.detector;
+        if (std::abs(centerFreqHz - 1090e6) < fs / 2 + 2e6) { dc.rejectImpulses = false; }   // ADS-B replies are broadband pulses
+        auto dets = detectSignals(x, len, fs, dc);
         std::sort(dets.begin(), dets.end(), [](const Detection& a, const Detection& b) { return a.snrDb > b.snrDb; });
 
         struct Result {
@@ -171,6 +173,8 @@ namespace sigid {
         s.snrDb = d.snrDb;
         s.lastSeen = pass;
         s.timesSeen++;
+        if (f && f->burstSeconds > 0.0f && f->burstSeconds < 0.4f) { t.shortBursts++; }
+        if (f && f->onThroughout) { t.onThroughout++; }
         if (f) { s.feat = *f; }
         else {
             s.feat.bandwidthHz = d.bandwidthHz;
@@ -200,6 +204,15 @@ namespace sigid {
         if (total > 0.0f) {
             // Agreement across passes raises confidence, disagreement lowers it
             s.cls.confidence = t.votes[bi].first.confidence * (0.5f + 0.5f * t.votes[bi].second / total);
+        }
+        // Most passes catch a short burst cut by the window edge, so whole bursts shorter than any POCSAG transmission
+        // (0.47 s at least) say this is not a pager, unless at least as many passes saw it on for the whole window:
+        // then the short "burst" was a fade in a long transmission
+        if (t.shortBursts > t.onThroughout && s.cls.label == "POCSAG pager") {
+            s.cls.label = "FSK data bursts (telemetry?)";
+            s.cls.details += ", bursts too short for POCSAG";
+            s.cls.decoder.clear();
+            s.cls.confidence = std::min(s.cls.confidence, 0.5f);
         }
     }
 }

@@ -371,7 +371,7 @@ The band survey found three identifier mistakes, now fixed and covered by tests:
 - **Bursty signals**: a DMR beacon on for only part of the analysis window looked amplitude-modulated (envelope measured across the gaps), so it came out as "pi/4-DQPSK". Features are now measured over the longest stretch where the signal is on, when it is on for less than 80% of the window.
 - **Wide-shift FSK pagers**: a weak 1600 Bd ±4.8 kHz pager appeared as two narrow "AM" signals, one per tone. Pairs of narrow signals 2.5–12.5 kHz apart are now also tried as one channel, and kept merged only if that classifies as FSK. At low SNR, a discriminator symbol line with no carrier now goes to the FSK rate rules (FLEX at 1600 Bd).
 
-Still open: a short survey dwell (0.6 s a step) misses pagers that transmit every couple of seconds, and a cluster of weak, unclassified signals around 382–385 MHz is unexplained.
+Both of the questions left open here were answered later: the scanner now waits for bursts (see "Scanner: waiting for bursts"), and the 382–385 MHz cluster turned out to be broadband interference, not transmitters (see "Second real-signal round").
 
 ### FLEX pager decoding (`pager_decoder`, FLEX protocol)
 
@@ -393,7 +393,26 @@ Test (`test/flex_test.cpp`):
 - A simulated network at 3.2 kHz deviation whose transmitter switches off after block 0 gives every page with no false pages down to 5 dB.
 - 60 s of noise gives nothing.
 
-Not verified on air: pages themselves (none were sent during the recording), the faster speeds, and long addresses.
+A later 15-minute recording (same network, about 6 dB) gave 202 frame headers and **7 real pages**: 5 alphanumeric (12–46 words), 1 numeric (2 words) and 1 with a failed vector check, so the address, vector and length decoding now has an on-air check too. Header success was lower than in the first recording (202 of about 480 frames) because the signal was weaker that day.
+
+Not verified on air: the faster speeds and long addresses.
+
+### POCSAG (`pager_decoder`, rebuilt)
+
+The original POCSAG code had no error correction, its speed selector did nothing, and it wrote message text to the log. `pager_decoder/src/pocsag/pocsag.cpp` replaces it:
+
+- It searches 512, 1200 and 2400 baud at once and shows which speed it found.
+- Codewords get BCH(31,21) correction (the same code as FLEX, so it reuses the FLEX coder) with soft-decision retries.
+- A sync is only accepted after a real preamble, which keeps noise from producing junk batches.
+- Its tone frequencies are measured from the sync, and it follows timing drift from batch to batch.
+- It shows metadata only: capcode, function, message length in codewords and speed. Message text is never decoded or logged.
+
+Test (`test/pocsag_test.cpp`):
+- The standard sync and idle words are valid codewords.
+- 1 and 2 bit errors are corrected.
+- All three speeds decode every page, including with inverted tones.
+- All 20 pages come through, with none wrong, down to 5 dB.
+- 120 s of noise gives no pages.
 
 ### Scanner: waiting for bursts, and watch mode
 
@@ -422,9 +441,82 @@ A fixed short dwell misses signals that send every few seconds (pagers, DMR beac
 
 Synthetic held-out accuracy is 99.8%, against 99.9% before.
 
+### `beacon406_decoder` (new: COSPAS-SARSAT 406 MHz distress beacons)
+
+First-generation 406 MHz beacons (EPIRBs on ships, ELTs on aircraft, PLBs carried by people) send a 0.44 s or 0.52 s burst about every 50 s: 160 ms of plain carrier, then 400 bit/s biphase-L phase modulation (±1.1 rad). The layout and codes follow the public specification C/S T.001 (Issue 4 Rev. 7).
+
+- **Receiver** (`src/beacon/beacon.cpp`):
+  - The VFO covers the whole 406.0–406.1 MHz band at 128 kS/s, so every beacon in it is heard.
+  - 16 ms FFT frames find a carrier that appears out of quiet and stays steady for 48 ms (10 dB above the noise in one 62.5 Hz bin).
+  - The carrier frequency is measured from the unmodulated lead-in. The phase reference is the signal averaged over 8 whole bits: biphase-L averages to the residual carrier, so slow drift is followed.
+  - Bit timing and polarity come from the 24 known bits at the start (15 ones, then the frame sync); the self-test frame sync is recognised too.
+  - BCH(82,61) corrects up to 3 errors in the first protected field and BCH(38,26) up to 2 in the second. A correction is only believed if every bit it changes was among the least certain third of the block, which stops noise being "corrected" into a message.
+- **Decoded:**
+  - The 15-hex beacon ID, with the position bits at their defaults as the specification requires, so it does not change as the beacon moves.
+  - Country (ITU MID), protocol, beacon type (EPIRB, ELT, PLB, ship security, RLS, ELT(DT)), and the identity where it is a number (MMSI, 24-bit aircraft address, type-approval and serial numbers).
+  - Position from the standard (to 4 seconds of arc), national (4 seconds), user-location (4 minutes), RLS and ELT(DT) (30 minutes, coarse) protocols, with the source (internal or external GNSS) and whether a 121.5 MHz homing transmitter is fitted.
+  - Self-test bursts and test-coded beacons are marked as such; anything else is shown in red as a possible alert.
+- **UI:** a tune button, carrier and message counts, a table (time UTC, kind, 15-hex ID, country, protocol and identity, position, frequency, bits corrected), and a CSV log in `beacon406/beacon_log.csv`. A note reminds that real alerts are already being handled by the rescue services.
+- **Tests** (`test/beacon_test.cpp`):
+  - The specification's worked examples: the BCH-1 code of its sample message, the BCH-2 code of its sample position, and its 15-hex ID `ADCD0 08004 40401`.
+  - 1–3 errors in the first field and 1–2 in the second always corrected.
+  - Standard location position decoded to within 4 seconds of arc; the 15-hex ID is the same wherever the beacon is.
+  - Short and long bursts at different frequencies, two beacons overlapping in time, and an inverted spectrum all decode.
+  - 20 bursts per level: all 20 down to 10 dB Eb/N0, 17/20 at 7 dB, never a wrong message.
+  - 60 s of noise with a steady carrier and a keyed carrier: nothing.
+  - In SDR++ (File source playing `beacon_test --wav`): every burst decoded as it looped, with the right kind, ID, country, position and frequency.
+- **Not yet checked on a real beacon**: none was heard during testing, which is normal. Second-generation beacons (spread spectrum, from 2022) are not decoded.
+
+![406 MHz beacon decoder](beacon406-decoder-screenshot.png)
+
+### LoRa identification (`signal_identifier`)
+
+LoRa sweeps its frequency linearly across its bandwidth BW in 2^SF/BW seconds and wraps from the top back to the bottom.
+- The feature extractor smooths the instantaneous frequency and takes steps of 1/16 of the shortest symbol (SF7). For a chirp nearly every step rises (or falls) by the same amount, which FSK, FM voice and noise never do.
+- The sweep rate and the range swept give the bandwidth (snapped to the standard LoRa values) and the spreading factor: SF = log2(BW² / rate).
+- Labelled "LoRa" in the 169, 433, 868 and 915 MHz bands, "LoRa-like chirps" elsewhere, with e.g. "chirps, SF9, 125 kHz (up)". Down-chirps (inverted IQ, downlinks) are recognised too.
+- Tests: SF7, SF8 (250 kHz, down) and SF9 found and labelled, SF7 and SF10 read correctly, and none of the other test scenes (voice, FM broadcast, data) is mistaken for LoRa.
+- Not yet seen on air: the 868 MHz band was empty here during a 3-minute recording.
+
+### CTCSS tones (`radio`, NFM)
+
+The NFM demodulator now passes its audio through a small block that measures the CTCSS sub-tone, shown under the demodulator's options as "CTCSS tone: 88.5 Hz" (or "none").
+- The audio is low-passed at 300 Hz (4th-order Butterworth) and averaged down to 2 kS/s, so speech and audio tones cannot fold down into the tone band; the last 1.5 s are compared with the 50 standard tones every 0.25 s.
+- A tone is reported when it is at least 8 times stronger than any tone two or more places away, holds a quarter of the 60–260 Hz power, and wins twice running.
+- Tests (`radio/test/subtone_test.cpp`): all 50 tones identified exactly under speech and noise, no tone from speech or noise alone, no tone from loud 750–2250 Hz audio tones (a 1750 Hz repeater access burst once showed as 250.3 Hz), 88.5 Hz still found under a 1750 Hz tone, and the tone clears when it stops.
+- DCS (digital squelch codes) is not decoded.
+
+### Identifier fixes from the second real-signal round
+
+- **Telemetry is not POCSAG.** The UK uses 458.5–459 MHz for low-power telemetry. There, 2400 Bd FSK bursts of 165 ms had been labelled "POCSAG pager" from the symbol rate alone. A POCSAG transmission lasts at least 0.47 s (a 576-bit preamble and one batch), so a burst that starts and ends inside the analysis window and is shorter than 0.4 s now makes the signal "FSK data bursts (telemetry?)". Most passes see such a burst cut by the window edge, so whole short bursts are counted for that signal, against the passes in which it was on for the whole window. It becomes telemetry only when the short bursts outnumber those, so a pager transmission that fades for a moment stays POCSAG.
+- **Broadband impulses are left out.** Interference pulses a few ms long lift a quarter or more of the band at once; each one used to leave dozens of short-lived narrow "signals" (the 382–385 MHz "cluster"). The detector now leaves out FFT segments in which more than 1/12 of the bins jump to 6 times their usual level (noise alone does that to about 1.6% of bins), and the segments either side. Real impulses raise only 1–2 segments in a row (about 3 ms), so a run of raised segments lasting 12 ms or more is kept as a real signal: the shortest bursts that matter (a 14 ms TETRA slot) and wide ones such as LoRa packets are not thrown away. It keeps everything if most segments are hit (a real wideband burst), and is turned off when 1090 MHz is in view, because ADS-B replies are broadband pulses too.
+- Tests: 165 ms bursts at 2400 Bd come out as telemetry, not POCSAG; a continuous 2400 Bd signal with two fades in one pass stays POCSAG; an 80 ms LoRa packet 250 kHz wide in a 2 MHz span is kept and labelled LoRa; 5 ms impulses leave the NFM signal found and no other signal reported twice; a 406 MHz burst is labelled as a distress beacon.
+
+### Second real-signal round (December 2026)
+
+- **FLEX:** 7 real pages in 15 minutes (see above).
+- **POCSAG:** the rebuilt decoder found no POCSAG at 458.55 or 458.85 MHz. Those turned out to be telemetry bursts (see above), not pagers, so POCSAG is still checked only on synthetic signals.
+- **382–385 MHz:** not transmitters.
+  - Two steady carriers at 384.000 MHz (a multiple of 4.8 MHz: the dongle's own spur) and 384.016 MHz.
+  - Broadband impulses on a 5 ms grid, flat across the whole 2.4 MHz at two different tunings, with a rate that changed from 40 to 2 a second within minutes. They also appeared at 153 MHz but not at 400 or 458 MHz on the same day. This is most likely local electrical interference.
+  - No 14 ms TDMA bursts (as the Airwave uplink in this band would send) were found.
+  - With the impulse fix, the replay of that recording went from about 250 short-lived "signals" to 33 brief ones (each seen in at most 5 of 240 passes) and the spur.
+- **Radiosondes:** a 400–406 MHz search at 12:45 UTC found no sonde in the air, only a carrier at 400.0 MHz and the 403.2 MHz spur, so the RS41 decoder is still not checked on a real sonde.
+- **868 MHz:** nothing transmitted in 3 minutes, so LoRa and the FSK sensor decoders are not checked on air.
+- **FM broadcast:** no stations were visible at 97–99 MHz with this antenna (most likely an FM filter or an antenna that doesn't cover the band), so no FM training data.
+- **Classifier retrained** with the telemetry bursts and the 15-minute FLEX recording added (807 real training rows weighted 5 times, 389 held out):
+
+  | Held-out real signal | Old model | New model |
+  |---|---|---|
+  | 2FSK (FLEX, telemetry) | 257/287 | 287/287 |
+  | 4FSK (DMR) | 4/10 | 9/10 |
+  | pi/4-DQPSK (TETRA) | 92/92 | 92/92 |
+
+  Synthetic held-out accuracy stays at 99.8%.
+
 ## Legal note
 
-Spotting and labelling signal types is generally fine. Decoding the **contents** of some services (TETRA in particular, and in some countries ACARS too) can be illegal to listen to, record or pass on without authorisation, depending on the country. Check the rules where you live before using the decoders on live traffic.
+Spotting and labelling signal types is generally fine. Decoding the **contents** of some services (TETRA in particular, and in some countries ACARS too) can be illegal to listen to, record or pass on without authorisation, depending on the country. Check the rules where you live before using the decoders on live traffic. Pager decoding here is metadata only and never shows message text. 406 MHz beacon alerts are for the rescue services: the decoder is for interest and for checking your own beacon's self-test.
 
 ## Build order
 

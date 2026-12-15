@@ -1,105 +1,129 @@
 #pragma once
 #include "../decoder.h"
 #include <signal_path/vfo_manager.h>
-#include <utils/optionlist.h>
-#include <gui/widgets/symbol_diagram.h>
 #include <gui/style.h>
+#include <imgui.h>
 #include <dsp/sink/handler_sink.h>
-#include "dsp.h"
+#include <complex>
+#include <ctime>
+#include <deque>
+#include <mutex>
 #include "pocsag.h"
 
-#define BAUDRATE    2400
-#define SAMPLERATE  (BAUDRATE*10)
-
+// POCSAG pager decoder: 512, 1200 and 2400 baud, found automatically. Shows page metadata (capcode, function,
+// length); message contents are never decoded or shown: pages are personal.
 class POCSAGDecoder : public Decoder {
 public:
-    POCSAGDecoder(const std::string& name, VFOManager::VFO* vfo) : diag(0.6, BAUDRATE) {
-        this->name = name;
-        this->vfo = vfo;
+    static constexpr double POCSAG_RATE = 38400.0;   // a whole number of samples per symbol at every speed
 
-        // Define baudrate options
-        baudrates.define(512, "512 Baud", 512);
-        baudrates.define(1200, "1200 Baud", 1200);
-        baudrates.define(2400, "2400 Baud", 2400);
-
-        // Init DSP
-        vfo->setBandwidthLimits(12500, 12500, true);
-        vfo->setSampleRate(SAMPLERATE, 12500);
-        dsp.init(vfo->output, SAMPLERATE, BAUDRATE);
-        reshape.init(&dsp.soft, BAUDRATE, (BAUDRATE / 30.0) - BAUDRATE);
-        dataHandler.init(&dsp.out, _dataHandler, this);
-        diagHandler.init(&reshape.out, _diagHandler, this);
-
-        // Init decoder
-        decoder.onMessage.bind(&POCSAGDecoder::messageHandler, this);
+    POCSAGDecoder(const std::string& name, VFOManager::VFO* vfo) : name(name), vfo(vfo), rx(POCSAG_RATE) {
+        configureVfo();
+        handler.init(vfo->output, _handler, this);
+        rx.onBatch = [this](int baud) {
+            std::lock_guard<std::mutex> lck(mtx);
+            lastBaud = baud;
+            batches++;
+            lastBatch = time(nullptr);
+        };
+        rx.onPage = [this](const pocsag::Page& p) {
+            Row r;
+            time_t t = time(nullptr);
+            tm lt;
+#ifdef _WIN32
+            localtime_s(&lt, &t);
+#else
+            localtime_r(&t, &lt);
+#endif
+            strftime(r.time, sizeof(r.time), "%H:%M:%S", &lt);
+            r.page = p;
+            std::lock_guard<std::mutex> lck(mtx);
+            rows.push_front(r);
+            if (rows.size() > 500) { rows.pop_back(); }
+            pages++;
+        };
     }
 
-    ~POCSAGDecoder() {
-        stop();
-    }
+    ~POCSAGDecoder() { stop(); }
 
     void showMenu() {
-        ImGui::LeftLabel("Baudrate");
-        ImGui::FillWidth();
-        if (ImGui::Combo(("##pager_decoder_pocsag_br_" + name).c_str(), &brId, baudrates.txt)) {
-            // TODO
+        std::lock_guard<std::mutex> lck(mtx);
+        if (!batches) { ImGui::TextDisabled("Waiting for POCSAG (512/1200/2400 Bd)..."); }
+        else {
+            ImGui::Text("%d baud, %llu batches", lastBaud, (unsigned long long)batches);
+            long ago = (long)(time(nullptr) - lastBatch);
+            ImGui::Text("Last transmission %lds ago", ago);
         }
+        ImGui::Text("Pages: %llu", (unsigned long long)pages);
+        ImGui::SameLine();
+        if (ImGui::SmallButton(("Clear##pocsag_clear_" + name).c_str())) {
+            rows.clear();
+            pages = 0;
+        }
+        ImGui::TextDisabled("Metadata only, no message text");
 
-        ImGui::FillWidth();
-        diag.draw();
+        float h = 14 * ImGui::GetTextLineHeightWithSpacing();
+        if (ImGui::BeginTable(("##pocsag_pages_" + name).c_str(), 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
+                              ImVec2(0, h))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Time");
+            ImGui::TableSetupColumn("Capcode");
+            ImGui::TableSetupColumn("Type");
+            ImGui::TableSetupColumn("Words");
+            ImGui::TableSetupColumn("Baud");
+            ImGui::TableHeadersRow();
+            static const char* fn[] = { "Numeric", "Tone 1", "Tone 2", "Alpha" };
+            for (const auto& r : rows) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextUnformatted(r.time);
+                ImGui::TableSetColumnIndex(1);
+                ImGui::Text("%07u", r.page.capcode);
+                ImGui::TableSetColumnIndex(2);
+                // With no message words a page is tone only, whatever its function bits say
+                ImGui::TextUnformatted(r.page.messageWords ? fn[r.page.function & 3] : "Tone only");
+                ImGui::TableSetColumnIndex(3);
+                if (r.page.complete) { ImGui::Text("%d", r.page.messageWords); }
+                else { ImGui::TextDisabled("%d+", r.page.messageWords); }
+                ImGui::TableSetColumnIndex(4);
+                ImGui::Text("%d", r.page.baud);
+            }
+            ImGui::EndTable();
+        }
     }
 
     void setVFO(VFOManager::VFO* vfo) {
         this->vfo = vfo;
-        vfo->setBandwidthLimits(12500, 12500, true);
-        vfo->setSampleRate(24000, 12500);
-        dsp.setInput(vfo->output);
+        configureVfo();
+        handler.setInput(vfo->output);
     }
 
-    void start() {
-        dsp.start();
-        reshape.start();
-        dataHandler.start();
-        diagHandler.start();
-    }
-
-    void stop() {
-        dsp.stop();
-        reshape.stop();
-        dataHandler.stop();
-        diagHandler.stop();
-    }
+    void start() { handler.start(); }
+    void stop() { handler.stop(); }
 
 private:
-    static void _dataHandler(uint8_t* data, int count, void* ctx) {
-        POCSAGDecoder* _this = (POCSAGDecoder*)ctx;
-        _this->decoder.process(data, count);
+    struct Row {
+        char time[16] = "";
+        pocsag::Page page;
+    };
+
+    void configureVfo() {
+        vfo->setBandwidthLimits(12500, 16000, false);
+        vfo->setSampleRate(POCSAG_RATE, 12500);
     }
 
-    static void _diagHandler(float* data, int count, void* ctx) {
+    static void _handler(dsp::complex_t* data, int count, void* ctx) {
         POCSAGDecoder* _this = (POCSAGDecoder*)ctx;
-        float* buf = _this->diag.acquireBuffer();
-        memcpy(buf, data, count * sizeof(float));
-        _this->diag.releaseBuffer();
-    }
-
-    void messageHandler(pocsag::Address addr, pocsag::MessageType type, const std::string& msg) {
-        flog::debug("[{}]: '{}'", (uint32_t)addr, msg);
+        _this->rx.process((const std::complex<float>*)data, (size_t)count);
     }
 
     std::string name;
     VFOManager::VFO* vfo;
+    dsp::sink::Handler<dsp::complex_t> handler;
+    pocsag::Receiver rx;
 
-    POCSAGDSP dsp;
-    dsp::buffer::Reshaper<float> reshape;
-    dsp::sink::Handler<uint8_t> dataHandler;
-    dsp::sink::Handler<float> diagHandler;
-
-    pocsag::Decoder decoder;
-
-    ImGui::SymbolDiagram diag;
-
-    int brId = 2;
-
-    OptionList<int, int> baudrates;
+    std::mutex mtx;
+    int lastBaud = 0;
+    uint64_t batches = 0, pages = 0;
+    time_t lastBatch = 0;
+    std::deque<Row> rows;
 };

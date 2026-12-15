@@ -5,6 +5,7 @@
 #include "flex/flex.h"
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <random>
 #include <string>
 #include <vector>
@@ -162,12 +163,18 @@ static int runFile(const char* path, double fs) {
                fi.cycle, fi.frame, mm, fi.secondsPastHour() - mm * 60, fi.mode.bps(), fi.mode.levels, fi.fiwCorrected, fi.phasesWithBiw,
                fi.wordsOk, fi.words, fi.levelDb);
     };
-    rx.onPage = [&](const Page&) { pages++; };
+    std::map<std::string, int> kinds;   // type and length only: no capcodes or contents
+    rx.onPage = [&](const Page& p) {
+        pages++;
+        kinds[std::string(messageTypeName(p.type)) + (p.longAddress ? " (long address)" : "") + ", " + std::to_string(p.lengthWords) + " words" +
+              (p.vectorChecksumOk ? "" : ", vector check failed")]++;
+    };
     std::vector<std::complex<float>> buf(8192);
     size_t n;
     while ((n = fread(buf.data(), sizeof(buf[0]), buf.size(), f)) > 0) { rx.process(buf.data(), n); }
     fclose(f);
-    printf("%d frames, %d syncs, %d FIW failures, %d pages (metadata not printed)\n", frames, (int)rx.stats().syncs, (int)rx.stats().fiwFailed, pages);
+    printf("%d frames, %d syncs, %d FIW failures, %d pages\n", frames, (int)rx.stats().syncs, (int)rx.stats().fiwFailed, pages);
+    for (auto& [k, v] : kinds) { printf("  %-48s %d\n", k.c_str(), v); }
     return 0;
 }
 

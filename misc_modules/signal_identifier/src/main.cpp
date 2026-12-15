@@ -412,6 +412,7 @@ private:
             { "radiosonde_decoder", "Radiosonde Decoder" }, { "dmr_decoder", "DMR Decoder" },
             { "ism_decoder", "ISM Sensor Decoder" }, { "apt_decoder", "NOAA APT Decoder" }, { "text_decoder", "Text Decoder" },
             { "image_decoder", "SSTV / Fax Decoder" }, { "dsc_decoder", "DSC Decoder" }, { "vdl2_decoder", "VDL2 Decoder" },
+            { "beacon406_decoder", "406 MHz Beacon Decoder" },
         };
         for (const auto& [m, n] : names) {
             if (module == m) { return n; }

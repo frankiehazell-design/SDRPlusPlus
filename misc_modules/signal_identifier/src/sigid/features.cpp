@@ -130,7 +130,7 @@ namespace sigid {
     // Measuring across the gaps makes a constant-envelope FSK signal look amplitude-modulated, so when the
     // signal is on for less than 80% of the window, keep only its longest stretch of being on.
     // Returns false (and leaves `seg` alone) when the whole window should be used.
-    static bool longestBurst(const std::vector<cf>& x, double fs, std::vector<cf>& seg, double& snrOnDb) {
+    static bool longestBurst(const std::vector<cf>& x, double fs, std::vector<cf>& seg, double& snrOnDb, float& wholeBurstSec, bool& onThroughout) {
         size_t n = x.size();
         size_t w = std::max<size_t>(16, (size_t)(fs * 0.002));   // ~2 ms power smoothing
         if (n < 4 * w) { return false; }
@@ -166,6 +166,7 @@ namespace sigid {
             }
         }
         double share = (double)on / n;
+        onThroughout = share >= 0.9;
         // Continuous, or no clear off part, or the burst is too short to analyse
         if (share >= 0.8 || offN < 2 * w || bestLen < 512) { return false; }
         // The smoothed power trails the signal by up to w samples: trim that much at both ends
@@ -173,6 +174,8 @@ namespace sigid {
         size_t a = bestStart + w, b = bestStart + bestLen;
         b = b > w ? b - w : 0;
         if (b <= a + 512) { return false; }
+        // Started and ended inside the window (with a margin): its whole length is known
+        wholeBurstSec = (bestStart > 2 * w && bestStart + bestLen + 2 * w < n) ? (float)(bestLen / fs) : 0.0f;
         seg.assign(x.begin() + a, x.begin() + b);
         double onP = 0.0;
         for (const auto& v : seg) { onP += std::norm(v); }
@@ -180,6 +183,41 @@ namespace sigid {
         double noise = offSum / offN;
         snrOnDb = 10.0 * std::log10(std::max(1e-3, (onP - noise) / std::max(noise, 1e-30)) + 1.0);
         return true;
+    }
+
+    // Chirp spread spectrum: LoRa sweeps its frequency linearly across its bandwidth BW in 2^SF / BW seconds,
+    // wrapping from the top back to the bottom. Steps of 1/16 of the shortest symbol (SF7) then nearly all rise
+    // by the same amount, which neither FSK (flat between jumps), FM voice nor noise does.
+    static void chirpMetric(const std::vector<float>& fi, double fs, double bw, Features& f) {
+        const size_t n = fi.size();
+        if (n < 512 || bw < 5000.0) { return; }
+        size_t D = (size_t)std::max(2.0, std::round(fs * (128.0 / bw) / 16.0));
+        if (n < 24 * D) { return; }
+        std::vector<float> sm(n - D + 1);
+        double run = 0.0;
+        for (size_t k = 0; k < n; k++) {
+            run += fi[k];
+            if (k >= D) { run -= fi[k - D]; }
+            if (k + 1 >= D) { sm[k + 1 - D] = (float)(run / D); }
+        }
+        std::vector<float> d;
+        for (size_t k = 0; k + D < sm.size(); k += D) { d.push_back(sm[k + D] - sm[k]); }
+        if (d.size() < 16) { return; }
+        float sgn = percentile(d, 0.5) >= 0.0f ? 1.0f : -1.0f;
+        std::vector<float> pos;
+        for (float v : d) {
+            if (v * sgn > 0) { pos.push_back(v * sgn); }
+        }
+        if (pos.size() < 8) { return; }
+        float med = percentile(pos, 0.5);
+        size_t good = 0;
+        for (float v : d) {
+            float a = v * sgn;
+            if (a > 0.6f * med && a < 1.5f * med) { good++; }
+        }
+        f.chirpLinearity = (float)good / d.size();
+        f.chirpRateHzPerS = sgn * med * fs / D;
+        f.chirpSpanHz = percentile(sm, 0.98) - percentile(sm, 0.02);
     }
 
     Features extractFeatures(const std::vector<cf>& chAll, double fs, const Detection& det) {
@@ -190,7 +228,7 @@ namespace sigid {
 
         std::vector<cf> burst;
         double snrOnDb = det.snrDb;
-        bool gated = longestBurst(chAll, fs, burst, snrOnDb);
+        bool gated = longestBurst(chAll, fs, burst, snrOnDb, f.burstSeconds, f.onThroughout);
         const std::vector<cf>& chIn = gated ? burst : chAll;
         size_t n = chIn.size();
 
@@ -281,6 +319,7 @@ namespace sigid {
             fiSum2 += (double)fi[k - 1] * fi[k - 1];
         }
         f.fmDeviationHz = (float)std::sqrt(fiSum2 / fi.size());
+        chirpMetric(fi, fs, det.bandwidthHz, f);
         {
             double m2 = fiSum2 / fi.size(), m4 = 0.0;
             for (float v : fi) { m4 += (double)v * v * v * v; }

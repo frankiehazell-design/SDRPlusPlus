@@ -42,7 +42,8 @@ namespace sigid {
         bool aisFreq(double hz) { return std::abs(hz - 161.975e6) < 15e3 || std::abs(hz - 162.025e6) < 15e3; }
         bool broadcastFm(double hz) { return inMHz(hz, 64.0, 108.5); }
         bool aprsFreq(double hz) { return std::abs(hz - 144.800e6) < 8e3 || std::abs(hz - 144.390e6) < 8e3 || std::abs(hz - 145.825e6) < 15e3; }
-        bool sondeBand(double hz) { return inMHz(hz, 400.0, 406.1); }
+        bool sondeBand(double hz) { return inMHz(hz, 400.0, 406.0); }
+        bool beaconBand(double hz) { return inMHz(hz, 406.0, 406.1); }   // COSPAS-SARSAT distress beacons
         bool aptFreq(double hz) { return std::abs(hz - 137.100e6) < 30e3 || std::abs(hz - 137.620e6) < 30e3 || std::abs(hz - 137.9125e6) < 30e3; }
         bool ismBand(double hz) { return inMHz(hz, 433.05, 434.79) || inMHz(hz, 868.0, 870.0) || inMHz(hz, 314.9, 315.1); }
         bool dscFreq(double hz) { return std::abs(hz - 156.525e6) < 10e3; }
@@ -84,6 +85,13 @@ namespace sigid {
             return make("RTTY", "2FSK " + base, hf(fHz) ? 0.7f : 0.5f, "text_decoder");
         }
         if ((near(rs, 512) || near(rs, 1200) || near(rs, 2400)) && bw < 20000.0) {
+            // A POCSAG transmission is at least a 576-bit preamble and one 544-bit batch: 0.47 s even at 2400 Bd.
+            // A complete burst shorter than that is something else (telemetry, alarms, data links).
+            if (f.burstSeconds > 0.0f && f.burstSeconds < 0.4f) {
+                char d[64];
+                snprintf(d, sizeof(d), ", %.0f ms bursts (too short for POCSAG)", f.burstSeconds * 1000.0f);
+                return make("FSK data bursts (telemetry?)", "2FSK " + base + d, 0.5f);
+            }
             return make("POCSAG pager", "2FSK " + base, 0.75f, "pager_decoder");
         }
         if ((near(rs, 1600) || near(rs, 3200)) && bw < 20000.0) {
@@ -104,6 +112,26 @@ namespace sigid {
             else if (bw > 4.0e6) { c = make("Wideband (TV/LTE/Wi-Fi?)", bwS, 0.3f); }
             else { c = make("Wideband signal", bwS, 0.3f); }
             return c;
+        }
+
+        // 406.0-406.1 MHz is reserved for distress beacons: 160 ms of carrier, then 400 bit/s phase modulation
+        if (beaconBand(fHz) && bw < 20000.0) {
+            return make("406 MHz distress beacon", "carrier + 400 bit/s PM burst, " + bwS, 0.75f, "beacon406_decoder");
+        }
+
+        // LoRa: linear chirps covering the whole bandwidth; the sweep rate gives the spreading factor
+        if (f.chirpLinearity > 0.7f && f.chirpSpanHz > 0.5 * bw && std::abs(f.chirpRateHzPerS) > 0.0) {
+            double span = f.chirpSpanHz / 0.96;   // the 2-98% range of a uniform sweep
+            static const double bws[] = { 7812.5, 10417, 15625, 20833, 31250, 41667, 62500, 125000, 250000, 500000 };
+            double best = span;   // the nearest standard LoRa bandwidth, if one is within 20%
+            for (double b : bws) {
+                if (std::abs(b - span) < 0.2 * b && (best == span || std::abs(b - span) < std::abs(best - span))) { best = b; }
+            }
+            int sf = (int)std::lround(std::log2(best * best / std::abs(f.chirpRateHzPerS)));
+            char d[96];
+            snprintf(d, sizeof(d), "chirps, SF%d, %s %s", sf, fmtBw(best).c_str(), f.chirpRateHzPerS > 0 ? "(up)" : "(down: inverted or downlink)");
+            bool loraBand = inMHz(fHz, 433.05, 434.79) || inMHz(fHz, 863.0, 870.0) || inMHz(fHz, 169.4, 169.475) || inMHz(fHz, 902.0, 928.0);
+            if (sf >= 5 && sf <= 12) { return make(loraBand ? "LoRa" : "LoRa-like chirps", d, loraBand ? 0.85f : 0.55f); }
         }
 
         // Short-range devices (weather sensors, remotes, TPMS): OOK or FSK bursts in the ISM bands
@@ -221,7 +249,7 @@ namespace sigid {
         if (has("WFM")) { return { FAM_WFM }; }
         if (has("AIS") || has("Radiosonde") || has("2FSK / GMSK")) { return { FAM_GMSK, FAM_FSK2 }; }
         if (has("DMR") || has("NXDN") || has("YSF") || has("4FSK")) { return { FAM_FSK4 }; }
-        if (has("POCSAG") || has("FLEX") || has("FSK digital")) { return { FAM_FSK2, FAM_GMSK }; }
+        if (has("POCSAG") || has("FLEX") || has("FSK digital") || has("FSK data")) { return { FAM_FSK2, FAM_GMSK }; }
         if (has("APT") || has("APRS") || has("NFM") || label == "FM") { return { FAM_NFM, FAM_WFM }; }
         if (has("TETRA") || has("pi/4")) { return { FAM_PI4DQPSK }; }
         if (has("QPSK")) { return { FAM_QPSK }; }
@@ -259,6 +287,13 @@ namespace sigid {
         if (!p.available) { return c; }
         f.learnedFamily = p.family;
         f.learnedProb = p.prob;
+        // Decided by structure the model has no family for (chirps) or by a reserved band: the model only comments
+        if (c.label.find("LoRa") != std::string::npos || c.label == "406 MHz distress beacon") {
+            char n2[48];
+            snprintf(n2, sizeof(n2), "  [model: %s %.0f%%]", familyName(p.family), p.prob * 100.0f);
+            c.details += n2;
+            return c;
+        }
         auto fams = ruleFamilies(c.label);
         bool agrees = std::find(fams.begin(), fams.end(), p.family) != fams.end();
         char note[48];

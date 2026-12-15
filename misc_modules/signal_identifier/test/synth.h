@@ -188,6 +188,21 @@ static void addPocsag(Scene& s, double f, double amp) {
     addFm(s, f, amp, [&](double t) { return sampleAt(v, 1200.0 * sps, t); });
 }
 
+// LoRa: each symbol is an up-chirp across bw in 2^sf / bw seconds, cyclically shifted by its value
+static void addLora(Scene& s, double f, double amp, int sf, double bw, bool down = false) {
+    const double T = std::pow(2.0, sf) / bw;
+    std::vector<double> shift((size_t)(s.dur / T) + 2);
+    for (auto& v : shift) { v = randInt(1 << sf) / std::pow(2.0, sf); }
+    addFm(s, f, amp, [&, T](double t) {
+        double u = t / T;
+        size_t k = (size_t)u;
+        double frac = u - k + shift[k];
+        frac -= std::floor(frac);
+        double v = -bw / 2 + frac * bw;
+        return down ? -v : v;
+    });
+}
+
 static void addAis(Scene& s, double f, double amp) {
     // GMSK, BT = 0.4, h = 0.5 (+-2400 Hz): NRZ through a Gaussian filter
     int sps = 16;
