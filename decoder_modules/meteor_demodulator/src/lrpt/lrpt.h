@@ -81,6 +81,7 @@ namespace lrpt {
     private:
         // Frame layer
         bool search();
+        bool searchOnce();
         void decodeFrame(size_t start, bool syncSeen);
         void handleFrame(uint8_t* frame);
         void handleVcdu(const uint8_t* v);

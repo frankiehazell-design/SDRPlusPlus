@@ -130,8 +130,9 @@ private:
     // when the worker has asked for a snapshot.
     static void iqHandler(dsp::complex_t* data, int count, void* ctx) {
         SignalIdentifierModule* _this = (SignalIdentifierModule*)ctx;
+        // The centre comes from a copy the GUI thread keeps (the waterfall's own value is not safe to read here)
         _this->autorec.push((const sigid::cf*)data, (size_t)count, sigpath::iqFrontEnd.getEffectiveSamplerate(),
-                            gui::waterfall.getCenterFrequency());
+                            _this->centreHz.load());
         std::unique_lock<std::mutex> lck(_this->snapMtx, std::try_to_lock);
         if (!lck.owns_lock()) { return; }
         if (_this->snapWanted == 0 || _this->snapReady) { return; }
@@ -711,6 +712,7 @@ private:
 
     static void fftRedraw(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
         SignalIdentifierModule* _this = (SignalIdentifierModule*)ctx;
+        _this->centreHz = gui::waterfall.getCenterFrequency();
         // Tooltip and menu for the tags drawn last frame, then start this frame's list
         if (_this->enabled) { _this->tagPopups(); }
         _this->hitBoxes.clear();
@@ -1191,6 +1193,7 @@ private:
 
     // Auto record
     sigid::AutoRecorder autorec;
+    std::atomic<double> centreHz{ 0.0 };   // waterfall centre, copied each frame for the IQ thread
     bool arEnabled = false;
     char arTypes[256] = "TETRA uplink, NFM voice, DMR, POCSAG, Radiosonde";
     float arMinConf = 0.6f;

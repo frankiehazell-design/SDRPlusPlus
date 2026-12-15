@@ -611,6 +611,15 @@ namespace lrpt {
     }
 
     bool Decoder::search() {
+        // Keep looking a frame further on until there is not enough data left: one look per push would fall behind
+        // when pushes are bigger than a frame (decoding a file), and never reach the signal after a fade
+        while (buf_.size() / 2 >= (size_t)(2 * FRAME_BITS + 64)) {
+            if (searchOnce()) { return true; }
+        }
+        return false;
+    }
+
+    bool Decoder::searchOnce() {
         // Over two frames' worth of symbols: the offset and transform where the coded sync word shows up in both
         size_t nsym = buf_.size() / 2;
         if (nsym < (size_t)(2 * FRAME_BITS + 64)) { return false; }
@@ -914,7 +923,9 @@ namespace lrpt {
                 chPrevSeq[k.apid] = k.seq;
                 chN[k.apid] += d;
                 int expect = (chBase[k.apid] + chN[k.apid]) % PER_STRIP;
-                if (d == 0 || d > 8 * PER_STRIP || expect != pos) { chSeqOk[k.apid] = 0; }
+                // A fade of any length is fine (the count says how far it moved); a jump of more than about 5 minutes'
+                // worth is another pass, which counting places right after this one
+                if (d == 0 || d > 225 * PER_STRIP || expect != pos) { chSeqOk[k.apid] = 0; }
                 if (k.mcu <= it->second) {
                     int cur = chStrip[k.apid];
                     if (cur >= g) { g = cur + 1; }

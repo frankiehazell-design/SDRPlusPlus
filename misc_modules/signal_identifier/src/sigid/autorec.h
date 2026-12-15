@@ -326,8 +326,12 @@ namespace sigid {
             char ts[32];
             strftime(ts, sizeof(ts), "%Y%m%d_%H%M%SZ", &t);
             // File Source reads the frequency from the first "<digits>Hz" in the name
-            std::string path = cfg_.folder + "/sigid_" + ts + "_" + safeName(s.cls.label) + "_" +
-                               std::to_string((long long)std::llround(s.freqHz)) + "Hz.wav";
+            // Same type and frequency again within the same second (after maxSec, say): number it, never overwrite.
+            // The suffix goes before the frequency, which must stay last for File Source.
+            std::string stem = cfg_.folder + "/sigid_" + ts + "_" + safeName(s.cls.label);
+            std::string tail = "_" + std::to_string((long long)std::llround(s.freqHz)) + "Hz.wav";
+            std::string path = stem + tail;
+            for (int k = 2; std::filesystem::exists(path, ec) && k < 100; k++) { path = stem + "-" + std::to_string(k) + tail; }
             Active a;
             a.rec = std::make_unique<ChannelRecorder>(path, fs_, s.freqHz - centre_, std::max(s.bandwidthHz, 5000.0));
             if (!a.rec->ok()) {

@@ -235,8 +235,13 @@ private:
         float half = (menuWidth - ImGui::GetStyle().ItemSpacing.x) / 2.0f;
         if (ImGui::Button(CONCAT("Save images##meteor_save_", name), ImVec2(half, 0))) { saveImages(); }
         ImGui::SameLine();
-        if (ImGui::Button(CONCAT("Clear##meteor_clear_", name), ImVec2(half, 0))) {
+        // Not while a file is being decoded: that would restart its picture from the middle
+        if (fileBusy) { style::beginDisabled(); }
+        bool clear = ImGui::Button(CONCAT("Clear##meteor_clear_", name), ImVec2(half, 0));
+        if (fileBusy) { style::endDisabled(); }
+        if (clear && !fileBusy) {
             autoSave();
+            joinSave();   // a save started by disable() must read the pass before it is cleared
             {
                 std::lock_guard<std::mutex> lck(decMtx);
                 lrptDec.reset();
@@ -291,6 +296,7 @@ private:
         if (fileThread.joinable()) { fileThread.join(); }
         std::string path = sFile;
         autoSave();
+        joinSave();   // as for Clear
         {
             // Under decMtx, so no live block is pushed between the reset and the file's own symbols
             std::lock_guard<std::mutex> lck(decMtx);
@@ -340,6 +346,7 @@ private:
                 lastTex = now;
                 imgDirty = false;
             }
+            if (!viewNote.empty()) { ImGui::TextDisabled("%s", viewNote.c_str()); }
             if (texH == 0) { ImGui::TextUnformatted("No image lines yet. Tune to a Meteor-M pass, or decode a .s recording from the menu."); }
             else if (ImGui::BeginChild(CONCAT("##meteor_img_", name), ImVec2(0, 0), false)) {
                 float dw = ImGui::GetContentRegionAvail().x;
@@ -361,8 +368,20 @@ private:
         texPackets = lrptDec.stats().packets;
         int lines = 0;
         std::vector<uint8_t> rgba;
+        viewNote.clear();
+        int grey = view == 0 ? 0 : lrpt::FIRST_APID + view - 1;
         if (view == 0) {
             auto rgb = lrptDec.composite(65, 65, 64, lines);
+            if (lines == 0) {
+                // No channels 1 and 2 (a night pass sends infrared ones): show the first channel there is
+                for (auto& [apid, n] : lrptDec.channelLines()) {
+                    if (n > 0) {
+                        grey = apid;
+                        viewNote = "Colour needs channels 1 and 2: showing channel " + std::to_string(apid - lrpt::FIRST_APID + 1);
+                        break;
+                    }
+                }
+            }
             rgba.resize((size_t)lines * lrpt::IMAGE_WIDTH * 4);
             for (size_t i = 0; i < (size_t)lines * lrpt::IMAGE_WIDTH; i++) {
                 rgba[4 * i] = rgb[3 * i];
@@ -371,8 +390,8 @@ private:
                 rgba[4 * i + 3] = 255;
             }
         }
-        else {
-            auto g = lrptDec.channel(lrpt::FIRST_APID + view - 1, lines);
+        if (grey) {
+            auto g = lrptDec.channel(grey, lines);
             rgba.resize((size_t)lines * lrpt::IMAGE_WIDTH * 4);
             for (size_t i = 0; i < (size_t)lines * lrpt::IMAGE_WIDTH; i++) {
                 rgba[4 * i] = rgba[4 * i + 1] = rgba[4 * i + 2] = g[i];
@@ -508,6 +527,7 @@ private:
     std::atomic<bool> imgDirty{ false };
     std::thread fileThread;
     std::thread saveThread;
+    std::string viewNote;   // GUI thread only
     std::mutex decMtx;   // live pushes vs switching the decoder over to a file
     GLuint texture = 0;
     int texW = 0, texH = 0;

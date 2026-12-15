@@ -513,6 +513,31 @@ int main(int argc, char** argv) {
                    (int)ev.size(), ev.empty() ? 0.0 : ev[0].seconds, rec.status().c_str());
             if (!ok) { failures++; }
         }
+        {
+            // maxSec ends a recording and the same signal starts a new one in the same second: two files, not one
+            AutoRecorder rec;
+            AutoRecConfig c;
+            c.enabled = true;
+            c.types = { "NFM voice" };
+            c.preSec = 0.1;
+            c.maxSec = 0.3;
+            c.folder = dir;
+            rec.setConfig(c);
+            for (int p = 1; p <= 3; p++) {
+                rec.push(quiet.data(), quiet.size(), rate, 0.0);
+                rec.push(quiet.data(), quiet.size(), rate, 0.0);
+                rec.onPass(sig(p), p, 1.0 + p * 0.1, (std::time_t)1765800000);
+            }
+            rec.stop();
+            auto ev = rec.events();
+            bool distinct = ev.size() >= 2;
+            for (size_t i = 0; i < ev.size(); i++) {
+                for (size_t j = i + 1; j < ev.size(); j++) { distinct = distinct && ev[i].file != ev[j].file; }
+                distinct = distinct && fs::exists(ev[i].file, ec);
+            }
+            printf("  %s %d recordings in the same second, each in its own file\n", distinct ? "ok  " : "FAIL", (int)ev.size());
+            if (!distinct) { failures++; }
+        }
         fs::remove_all(dir, ec);
     }
 

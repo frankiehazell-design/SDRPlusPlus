@@ -463,6 +463,40 @@ int main(int argc, char** argv) {
         check(!s.locked && s.vcdus > 0, m);
     }
 
+    printf("Long fade without scan times\n");
+    {
+        // About 10 strips' worth of frames lost (more than the 8 that used to turn the sequence counts off)
+        const int strips = 24;
+        auto soft = buildPass(strips, { 64, 65, 68 }, 80, 20.0, 0, 2000, false);
+        std::normal_distribution<double> g(0.0, 60.0);
+        size_t a = 2 * (2000 + 15 * (size_t)FRAME_BITS), b = a + 2 * 30 * (size_t)FRAME_BITS;
+        for (size_t i = a; i < b && i < soft.size(); i++) { soft[i] = (int8_t)std::clamp((int)std::lround(g(rng)), -127, 127); }
+        Decoder d;
+        d.push(soft.data(), soft.size() / 2);
+        int ok = 0, bad = 0, lines = 0;
+        for (int a2 : { 64, 65, 68 }) {
+            auto px = d.channel(a2, lines);
+            for (int by = 0; by < lines / 8; by++) {
+                for (int bx = 0; bx < IMAGE_WIDTH / 8; bx++) {
+                    uint8_t got[64], ref[64];
+                    bool blank = true;
+                    for (int i = 0; i < 64; i++) {
+                        int x = bx * 8 + i % 8, y = by * 8 + i / 8;
+                        got[i] = px[(size_t)y * IMAGE_WIDTH + x];
+                        ref[i] = testPixel(a2, x, y);
+                        blank = blank && got[i] == 0;
+                    }
+                    if (!blank) { (psnr(ref, got, 64) > 22 ? ok : bad)++; }
+                }
+            }
+        }
+        char m[160];
+        Stats st = d.stats();
+        snprintf(m, sizeof(m), "picture %d lines for %d strips, %d blocks in place, %d misplaced (%llu frames, %llu packets)", lines, strips,
+                 ok, bad, (unsigned long long)st.frames, (unsigned long long)st.packets);
+        check(lines == strips * 8 && bad == 0 && ok > 3 * (strips - 12) * (IMAGE_WIDTH / 8), m);
+    }
+
     printf("Noise only\n");
     {
         std::normal_distribution<double> g(0.0, 50.0);
