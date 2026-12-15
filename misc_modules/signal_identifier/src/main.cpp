@@ -20,6 +20,7 @@
 #include "sigid/bandmap.h"
 #include "sigid/marks.h"
 #include "sigid/autorec.h"
+#include "sigid/tetracell.h"
 #include <ctime>
 #include <filesystem>
 
@@ -713,6 +714,7 @@ private:
     static void fftRedraw(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
         SignalIdentifierModule* _this = (SignalIdentifierModule*)ctx;
         _this->centreHz = gui::waterfall.getCenterFrequency();
+        _this->pollTetraCells();
         // Tooltip and menu for the tags drawn last frame, then start this frame's list
         if (_this->enabled) { _this->tagPopups(); }
         _this->hitBoxes.clear();
@@ -738,7 +740,9 @@ private:
             x1 = std::clamp(std::max(x1, x0 + 2.0f), args.min.x, args.max.x);
 
             char text[96];
-            snprintf(text, sizeof(text), "%s %d%%", s.cls.label.c_str(), (int)std::round(s.cls.confidence * 100.0f));
+            // A "?" marks an unsure answer (the tooltip says what else it might be)
+            snprintf(text, sizeof(text), "%s%s %d%%", s.cls.label.c_str(), s.cls.unsure.empty() ? "" : "?",
+                     (int)std::round(s.cls.confidence * 100.0f));
             ImVec2 ts = ImGui::CalcTextSize(text);
             float cx = (x0 + x1) / 2.0f;
             float tx0 = std::clamp(cx - ts.x / 2.0f - 3.0f, args.min.x, args.max.x - ts.x - 6.0f);
@@ -866,6 +870,27 @@ private:
         }
     }
 
+    // TETRA cells the TETRA decoder instances have decoded, fetched once a second (GUI thread)
+    void pollTetraCells() {
+        auto now = std::chrono::steady_clock::now();
+        if (now - lastCellPoll < std::chrono::seconds(1)) { return; }
+        lastCellPoll = now;
+        std::vector<TetraCellSummary> v;
+        for (auto& [inst, it] : core::moduleManager.instances) {
+            if (!it.module.info || std::string(it.module.info->name) != "tetra_decoder") { continue; }
+            if (!core::modComManager.interfaceExists(inst)) { continue; }
+            core::modComManager.callInterface(inst, TETRA_DECODER_IFACE_CMD_GET_CELLS, nullptr, &v);
+        }
+        tetraCells = std::move(v);
+    }
+
+    // Under a signal's details: its TETRA cell, and for an unsure answer what else it might be
+    void noteLines(const sigid::TrackedSignal& s) {
+        std::string cell = sigid::tetraCellNote(tetraCells, s.cls.label, s.freqHz, (int64_t)std::time(nullptr));
+        if (!cell.empty()) { ImGui::TextColored(ImVec4(0.5f, 0.85f, 1.0f, 1.0f), "%s", cell.c_str()); }
+        if (!s.cls.unsure.empty()) { ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Unsure: %s", s.cls.unsure.c_str()); }
+    }
+
     void tagPopups() {
         if (openMenu) {
             ImGui::OpenPopup("##sigid_tag_menu");
@@ -876,6 +901,7 @@ private:
             ImGui::Text("%s  (%d%%)", s.cls.label.c_str(), (int)std::round(s.cls.confidence * 100.0f));
             ImGui::TextDisabled("%.4f MHz, %.1f kHz wide, SNR %.0f dB", s.freqHz / 1e6, s.bandwidthHz / 1e3, s.snrDb);
             if (!s.cls.details.empty()) { ImGui::TextDisabled("%s", s.cls.details.c_str()); }
+            noteLines(s);
             ImGui::Separator();
             if (canDecode(s) && ImGui::MenuItem(("Decode in " + instanceNameFor(s.cls.decoder)).c_str())) { openDecoder(s); }
             if (ImGui::MenuItem("Listen")) { listen(s); }
@@ -894,6 +920,7 @@ private:
             ImGui::Text("%s  (%d%%)", s.cls.label.c_str(), (int)std::round(s.cls.confidence * 100.0f));
             ImGui::TextDisabled("%.4f MHz, %.1f kHz wide, SNR %.0f dB", s.freqHz / 1e6, s.bandwidthHz / 1e3, s.snrDb);
             if (!s.cls.details.empty()) { ImGui::TextDisabled("%s", s.cls.details.c_str()); }
+            noteLines(s);
             ImGui::TextUnformatted(canDecode(s) ? ("Click: decode in " + instanceNameFor(s.cls.decoder) + "\nRight click: more").c_str()
                                                 : "Click: listen\nRight click: more");
             ImGui::EndTooltip();
@@ -941,13 +968,21 @@ private:
                 ImGui::Text("%.0f dB", s.snrDb);
                 ImGui::TableSetColumnIndex(3);
                 ImVec4 col = ImGui::ColorConvertU32ToFloat4(labelColor(s, 255));
-                ImGui::TextColored(col, "%s", s.cls.label.c_str());
+                ImGui::TextColored(col, "%s%s", s.cls.label.c_str(), s.cls.unsure.empty() ? "" : "?");
+                if (!s.cls.unsure.empty() && ImGui::IsItemHovered()) { ImGui::SetTooltip("Unsure: %s", s.cls.unsure.c_str()); }
                 ImGui::TableSetColumnIndex(4);
                 char pct[8];
                 snprintf(pct, sizeof(pct), "%d%%", (int)std::round(s.cls.confidence * 100.0f));
                 ImGui::ProgressBar(s.cls.confidence, ImVec2(-1, 0), pct);
                 ImGui::TableSetColumnIndex(5);
                 ImGui::TextUnformatted(s.cls.details.c_str());
+                {
+                    std::string cell = sigid::tetraCellNote(tetraCells, s.cls.label, s.freqHz, (int64_t)std::time(nullptr));
+                    if (!cell.empty()) {
+                        bool known = cell.rfind("Cell MCC", 0) == 0;
+                        ImGui::TextColored(known ? ImVec4(0.5f, 0.85f, 1.0f, 1.0f) : ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "%s", cell.c_str());
+                    }
+                }
                 if (ImGui::IsItemHovered()) {
                     const auto& f = s.feat;
                     ImGui::SetTooltip("envelope variation %.2f (noise %.2f)\ncarrier share %.2f\nsymbol rate %.1f Bd (line %.0f dB, %s)\nFSK levels %d\npi/4 metric %+.2f\nFM deviation %.0f Hz\nACARS tones %s, stereo pilot %s",
@@ -1193,7 +1228,9 @@ private:
 
     // Auto record
     sigid::AutoRecorder autorec;
-    std::atomic<double> centreHz{ 0.0 };   // waterfall centre, copied each frame for the IQ thread
+    std::atomic<double> centreHz{ 0.0 };
+    std::vector<TetraCellSummary> tetraCells;   // GUI thread only
+    std::chrono::steady_clock::time_point lastCellPoll;   // waterfall centre, copied each frame for the IQ thread
     bool arEnabled = false;
     char arTypes[256] = "TETRA uplink, NFM voice, DMR, POCSAG, Radiosonde";
     float arMinConf = 0.6f;

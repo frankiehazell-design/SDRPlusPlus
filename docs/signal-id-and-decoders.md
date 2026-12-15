@@ -572,6 +572,36 @@ Tests (`decoder_modules/meteor_demodulator/test/lrpt_test.cpp`, all synthetic):
 - In SDR++: a modulated test pass played through the File Source at 137.9 MHz locked and drew the picture in the right place.
 - **Not yet tried on a real satellite pass.**
 
+### TETRA: what a handset is doing, and which cell (`signal_identifier` + `tetra_decoder`)
+
+A **TETRA uplink** now says what the handset is doing, from its burst timing alone:
+- **A burst in every frame** (every 56.7 ms): a call or data in progress.
+- **A burst every 2nd to 4th frame**: signalling, not a call. Only counted when TETRA's own modulation (π/4-DQPSK at 18 kBd) is also seen.
+- **Half-slot bursts** (about 6 ms): control bursts, such as access requests.
+
+A handset that sends only every 3rd or 4th frame needs a longer capture to show two bursts. Set **Capture** in the identifier's menu to 300–500 ms.
+
+The TETRA decoder now remembers every cell it decodes in the session and shares them with the identifier. A TETRA downlink, or an uplink whose cell has been decoded, then shows its cell under the details (in the tag tooltip, the right-click menu and the signal list). For example: *Cell MCC 234 (United Kingdom) MNC 14, location area 1001, colour code 5, downlink 390.5125 MHz (decoded 2 min ago)*.
+- An uplink is matched by the uplink frequency the cell broadcasts in SYSINFO if it gives one. Otherwise it is matched by the usual spacing: the downlink is 10 MHz up in the 380–470 MHz bands, 45 MHz up at 870–876 MHz.
+- Where no cell is known yet, the note says to decode its base station with the TETRA decoder.
+
+All of this is what base stations broadcast to every radio, plus timing. No handset identities, addresses, messages or voice are decoded.
+
+Tests:
+- A burst every frame, every 2nd frame, and half-slot bursts are each described correctly in all or all but one of 4 passes.
+- DMR-timed bursts still give no uplink labels.
+- Cell matching passes for a downlink, an uplink 10 MHz below, an uplink given by SYSINFO, an uplink 45 MHz below at 873 MHz, and an uplink with no decoded cell.
+- **Not yet checked in the app.** The screen was locked, so screenshots came out blank.
+
+### Unsure answers explained (`signal_identifier`)
+
+When the identifier is less than 60% sure, it says what else the signal might be and why it isn't sure. Its waterfall tag and its label in the signal list get a **?**. The tooltip, the right-click menu and the label's tooltip in the list show a line like this:
+
+*Unsure: might be QPSK digital (40%) or Linear digital (by the rules); weak (8 dB above the noise), no symbol rate found*
+
+- The other candidates come from the learned model's next most likely types (15% or more), and from the rules' answer when the model overruled them.
+- The reasons are: weak signal, only a short burst seen, no symbol rate found for a digital guess, no rule fits exactly, the rules and model disagree, or the signal is too wide to analyse.
+
 ### FM broadcast: why the band looked empty
 
 At full gain the dongle clipped 5–10% of its samples at 89–107 MHz, yet only two weak stations showed (90.9 and 93.1 MHz). The noise is impulsive and repeats at 100 Hz, twice the mains frequency, and falls away with frequency:

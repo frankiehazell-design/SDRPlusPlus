@@ -77,6 +77,9 @@ namespace sigid {
         std::string details;   // e.g. "pi/4-DQPSK, 18.0 kBd, 25 kHz"
         std::string decoder;   // SDR++ module that can decode it ("acars_decoder", "pager_decoder", "radio:NFM" ...), or empty
         float confidence = 0.0f;
+        // Set when confidence is under 0.6: what else it might be and why the answer is uncertain, e.g.
+        // "might be QPSK digital (40%) or pi/4-DQPSK digital (35%); no symbol rate found, weak (8 dB)"
+        std::string unsure;
     };
 
     Classification classify(Features& f, double absFreqHz);

@@ -15,6 +15,9 @@
 #include <filesystem>
 #include "tetra/phy.h"
 #include "tetra/receiver.h"
+#include "tetra_decoder_interface.h"
+#include <map>
+#include <mutex>
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
@@ -47,12 +50,14 @@ public:
         gui::waterfall.onFFTRedraw.bindHandler(&fftRedrawHandler);
 
         gui::menu.registerEntry(name, menuHandler, this, this);
+        core::modComManager.registerInterface("tetra_decoder", name, moduleInterfaceHandler, this);
 
         // SDR++ calls disable() afterwards if this instance is switched off in its config
         enable();
     }
 
     ~TETRADecoderModule() {
+        core::modComManager.unregisterInterface(name);
         gui::menu.removeEntry(name);
         gui::waterfall.onFFTRedraw.unbindHandler(&fftRedrawHandler);
         if (enabled) { stopDSP(); }
@@ -155,7 +160,47 @@ private:
 
     static void fftRedraw(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
         TETRADecoderModule* _this = (TETRADecoderModule*)ctx;
+        if (_this->enabled) {
+            _this->checkRetune();
+            _this->recordCell();
+        }
         if (_this->enabled && _this->showWindow) { _this->drawCellWindow(); }
+    }
+
+    // Remember every cell decoded this session, by frequency, for other modules (the signal identifier names the
+    // cell of a TETRA uplink or downlink it spots). Broadcast information only.
+    void recordCell() {
+        if (!receiver.isLocked()) { return; }
+        tetra::CellInfo c = receiver.snapshot();
+        if (!c.haveSync) { return; }
+        TetraCellSummary s;
+        s.downlinkHz = c.haveSysinfo && c.downlinkHz > 0.0 ? c.downlinkHz : lastFreq;
+        if (s.downlinkHz <= 0.0) { return; }
+        s.uplinkHz = c.haveSysinfo ? c.uplinkHz : 0.0;
+        s.mcc = c.mcc;
+        s.mnc = c.mnc;
+        s.colourCode = c.colourCode;
+        s.locationArea = c.haveSysinfo ? c.locationArea : -1;
+        s.country = tetra::countryForMcc(c.mcc);
+        s.encryptedShare = c.resourcePdus ? (double)c.encryptedPdus / c.resourcePdus : -1.0;
+        s.lastSeenUnix = (int64_t)std::chrono::duration_cast<std::chrono::seconds>(c.lastSync.time_since_epoch()).count();
+        std::lock_guard<std::mutex> lck(cellsMtx);
+        auto& old = cells[std::llround(s.downlinkHz / 1000.0)];
+        // Keep what an earlier visit learnt if this one has not decoded SYSINFO yet
+        if (s.locationArea < 0 && old.locationArea >= 0 && old.mcc == s.mcc && old.mnc == s.mnc) {
+            s.locationArea = old.locationArea;
+            s.uplinkHz = old.uplinkHz;
+        }
+        old = s;
+    }
+
+    static void moduleInterfaceHandler(int code, void* in, void* out, void* ctx) {
+        TETRADecoderModule* _this = (TETRADecoderModule*)ctx;
+        if (code == TETRA_DECODER_IFACE_CMD_GET_CELLS && out) {
+            auto* v = (std::vector<TetraCellSummary>*)out;
+            std::lock_guard<std::mutex> lck(_this->cellsMtx);
+            for (auto& [k, c] : _this->cells) { v->push_back(c); }
+        }
     }
 
     static void row(const char* label, const std::string& value) {
@@ -260,6 +305,8 @@ private:
     std::vector<float> soft;
     std::atomic<bool> resetRequested { true };
     double lastFreq = 0.0;
+    std::mutex cellsMtx;
+    std::map<long long, TetraCellSummary> cells;   // by downlink frequency in kHz
 
     EventHandler<ImGui::WaterFall::FFTRedrawArgs> fftRedrawHandler;
     bool showWindow = true;

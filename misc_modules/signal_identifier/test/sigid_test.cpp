@@ -5,6 +5,7 @@
 #include "sigid/bandmap.h"
 #include "sigid/marks.h"
 #include "sigid/autorec.h"
+#include "sigid/tetracell.h"
 #include <filesystem>
 #include <cstdio>
 #include <functional>
@@ -317,6 +318,96 @@ int main(int argc, char** argv) {
         printf("  %s DMR-timed 4FSK bursts and pi/4-DQPSK bursts every 60 ms: %d TETRA uplink labels in 6 passes\n",
                uplinks == 0 ? "ok  " : "FAIL", uplinks);
         if (uplinks) { failures++; }
+
+        // What a handset is doing: a burst every 2nd frame (signalling) and half-slot access bursts, in 0.3 s captures
+        // (the capture length can be set up to 500 ms in the app)
+        auto describe = [&](const char* name, double onSec, double period, const char* wantText) {
+            Analyzer a2;
+            int hits = 0, passes = 4;
+            std::string got;
+            for (int p = 0; p < passes; p++) {
+                Scene s(382.5e6, 0.3);
+                addGated(s, onSec, period, [](Scene& t) { addTetra(t, 382.2125e6, 0.05); });
+                s.noise(0.01);
+                a2.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+                for (const auto& sg : a2.signals()) {
+                    if (sg.lastSeen != a2.passCount() || std::abs(sg.freqHz - 382.2125e6) > 5000) { continue; }
+                    got = sg.cls.label + ": " + sg.cls.details;
+                    hits += sg.cls.label == "TETRA uplink" && sg.cls.details.find(wantText) != std::string::npos;
+                }
+            }
+            bool ok = hits >= passes - 1;
+            printf("  %s %s: %d of %d passes say \"%s\"\n", ok ? "ok  " : "FAIL", name, hits, passes, wantText);
+            if (!ok) {
+                printf("       last: %s\n", got.c_str());
+                failures++;
+            }
+        };
+        describe("one slot every 2nd frame", SLOT1, 2 * FRAME, "every 2 frames: signalling");
+        describe("half-slot bursts every frame", 0.0062, FRAME, "half-slot control bursts");
+        describe("one slot every frame", SLOT1, FRAME, "a call or data in progress");
+    }
+
+    // Unsure answers say what else it might be and why; sure ones say nothing
+    {
+        printf("Unsure signals\n");
+        Analyzer an;
+        Scene s(412.5e6);
+        addGated(s, 0.0275, 0.060, [](Scene& t) { addDmr(t, 412.2e6, 0.05); });   // DMR bursts, too short to name
+        addTetra(s, 412.8e6, 0.05);                                                 // a clear TETRA downlink
+        addNfmVoice(s, 412.5e6, 0.0025);                                            // weak voice
+        s.noise(0.01);
+        an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+        for (const auto& sg : an.signals()) {
+            bool low = sg.cls.confidence < 0.6f;
+            bool ok = low ? !sg.cls.unsure.empty() : sg.cls.unsure.empty();
+            printf("  %s %.4f MHz %s %.0f%%: %s\n", ok ? "ok  " : "FAIL", sg.freqHz / 1e6, sg.cls.label.c_str(), sg.cls.confidence * 100.0f,
+                   sg.cls.unsure.empty() ? "(sure)" : sg.cls.unsure.c_str());
+            if (!ok) { failures++; }
+        }
+        int unsureCount = 0;
+        for (const auto& sg : an.signals()) { unsureCount += !sg.cls.unsure.empty(); }
+        bool some = unsureCount > 0 && unsureCount < (int)an.signals().size();
+        printf("  %s %d of %d signals unsure\n", some ? "ok  " : "FAIL", unsureCount, (int)an.signals().size());
+        if (!some) { failures++; }
+    }
+
+    // Naming a TETRA signal's cell from what the TETRA decoder decoded
+    {
+        printf("TETRA cells\n");
+        std::vector<TetraCellSummary> cells(3);
+        cells[0].downlinkHz = 390.5125e6;   // SYSINFO decoded, no uplink given
+        cells[0].mcc = 234;
+        cells[0].mnc = 14;
+        cells[0].colourCode = 5;
+        cells[0].locationArea = 1001;
+        cells[0].country = "United Kingdom";
+        cells[0].lastSeenUnix = 1000;
+        cells[1].downlinkHz = 391.0e6;      // SYSINFO gives its uplink (not the usual spacing)
+        cells[1].uplinkHz = 380.9875e6;
+        cells[1].mcc = 234;
+        cells[1].mnc = 14;
+        cells[1].colourCode = 9;
+        cells[1].lastSeenUnix = 1000;
+        cells[2].downlinkHz = 873.0e6 + 45e6;   // 870-876 MHz band: 45 MHz spacing
+        cells[2].mcc = 262;
+        cells[2].mnc = 1;
+        cells[2].lastSeenUnix = 1000;
+        struct Case { const char* name; std::string label; double f; std::string want; };
+        std::vector<Case> cases = {
+            { "downlink on its own frequency", "TETRA", 390.5150e6, "MCC 234 (United Kingdom) MNC 14, location area 1001, colour code 5 (decoded 30 s ago)" },
+            { "uplink 10 MHz below", "TETRA uplink", 380.5125e6, "colour code 5, downlink 390.5125 MHz" },
+            { "uplink given by SYSINFO", "TETRA uplink", 380.9875e6, "colour code 9, downlink 391.0000 MHz" },
+            { "uplink 45 MHz below at 873 MHz", "TETRA uplink", 873.0e6, "MCC 262 MNC 1" },
+            { "uplink with no decoded cell", "TETRA uplink", 382.0e6, "Cell not known yet" },
+            { "not TETRA", "NFM voice", 390.5125e6, "" },
+        };
+        for (const auto& c : cases) {
+            std::string got = tetraCellNote(cells, c.label, c.f, 1030);
+            bool ok = c.want.empty() ? got.empty() : got.find(c.want) != std::string::npos;
+            printf("  %s %s: %s\n", ok ? "ok  " : "FAIL", c.name, got.empty() ? "(nothing)" : got.c_str());
+            if (!ok) { failures++; }
+        }
     }
 
     // Auto recording: NFM voice from 1.0 to 3.0 s next to a steady carrier, recording "NFM voice" only. Passes every

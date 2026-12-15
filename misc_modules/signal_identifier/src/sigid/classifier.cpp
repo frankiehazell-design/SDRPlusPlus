@@ -112,17 +112,39 @@ namespace sigid {
             else { c = make("Wideband signal", bwS, 0.3f); }
             return c;
         }
-        // TETRA handset (uplink, or direct mode): one burst per 56.67 ms TDMA frame, 1 to 3 slots of 14.17 ms long,
-        // in a 25 kHz channel. DMR's 2-slot bursts (27.5 ms every 60 ms, 12.5 kHz) are told apart by the period.
-        if (f.burstCount >= 2 && f.burstPeriodSec > 0.0f && std::abs(f.burstPeriodSec - 0.05667) < 0.0015 && bw > 12000.0 &&
-            bw < 32000.0) {
+        // TETRA handset (uplink, or direct mode): bursts at whole multiples of the 56.67 ms TDMA frame, each 1 to 3
+        // slots of 14.17 ms, or half a slot for a control (access) burst, in a 25 kHz channel. DMR's 2-slot bursts
+        // (27.5 ms every 60 ms, 12.5 kHz) are told apart by the period. Every frame: a call or data in progress.
+        // Every 2nd to 4th frame, or half-slot bursts: only with TETRA's own modulation seen, as that timing is less
+        // particular.
+        if (f.burstCount >= 2 && f.burstPeriodSec > 0.0f && bw > 12000.0 && bw < 32000.0) {
+            const double FRAME = 0.05667;
+            int every = (int)std::lround(f.burstPeriodSec / FRAME);
+            bool modOk = f.symbolRate > 0.0 && near(f.symbolRate, 18000, 0.05) && f.pi4Metric < -0.3f;
+            bool timing = every >= 1 && every <= 4 && std::abs(f.burstPeriodSec - every * FRAME) < 0.0015 * every && (every == 1 || modOk);
             double slots = f.burstOnSec / 0.014167;
             int k = (int)std::lround(slots);
-            if (k >= 1 && k <= 3 && std::abs(slots - k) < 0.2) {
-                bool modOk = f.symbolRate > 0.0 && near(f.symbolRate, 18000, 0.05) && f.pi4Metric < -0.3f;
-                char d[160];
-                snprintf(d, sizeof(d), "%s%.0f ms bursts every 56.7 ms (%d slot%s of 4), %s", modOk ? "pi/4-DQPSK 18 kBd, " : "",
-                         f.burstOnSec * 1000.0f, k, k == 1 ? "" : "s", bwS.c_str());
+            bool full = k >= 1 && k <= 3 && std::abs(slots - k) < 0.2;
+            // Half-slot bursts are too short for a symbol rate: their exact frame timing has to do
+            bool half = !full && slots >= 0.35 && slots <= 0.6 && (modOk || every == 1);
+            if (timing && (full || half)) {
+                char d[200];
+                std::string what;
+                if (half) { what = "half-slot control bursts (access requests or short signalling)"; }
+                else if (every == 1) { what = k == 1 ? "a burst in every frame: a call or data in progress" : "bursts in every frame: data in progress"; }
+                else {
+                    char w[96];
+                    snprintf(w, sizeof(w), "a burst every %d frames: signalling, not a call", every);
+                    what = w;
+                }
+                if (half) {
+                    snprintf(d, sizeof(d), "%s%.1f ms bursts every %.0f ms; %s, %s", modOk ? "pi/4-DQPSK 18 kBd, " : "", f.burstOnSec * 1000.0f,
+                             every * FRAME * 1000.0, what.c_str(), bwS.c_str());
+                }
+                else {
+                    snprintf(d, sizeof(d), "%s%.0f ms bursts every %.0f ms (%d slot%s of 4); %s, %s", modOk ? "pi/4-DQPSK 18 kBd, " : "",
+                             f.burstOnSec * 1000.0f, every * FRAME * 1000.0, k, k == 1 ? "" : "s", what.c_str(), bwS.c_str());
+                }
                 std::string det = d;
                 // Paired downlink: 10 MHz up in the 380-470 MHz bands, 45 MHz up at 870-876 MHz
                 double dl = inMHz(fHz, 380.0, 385.0) || inMHz(fHz, 410.0, 420.0) || inMHz(fHz, 450.0, 460.0) ? fHz + 10e6
@@ -324,8 +346,72 @@ namespace sigid {
         }
     }
 
+    // Model families that differ from the answer, most likely first, and the reasons the answer is uncertain
+    static std::string unsureText(const Classification& c, const Features& f, const std::string& rulesLabel) {
+        std::vector<std::string> alts, why;
+        auto fams = ruleFamilies(c.label);
+        if (f.envelopeCvNoise > 0.0f) {
+            Prediction p = predictFamily(f);
+            if (p.available) {
+                std::vector<int> order;
+                for (int k = 0; k < FAMILY_COUNT; k++) { order.push_back(k); }
+                std::sort(order.begin(), order.end(), [&](int a, int b) { return p.probs[a] > p.probs[b]; });
+                for (int k : order) {
+                    if (alts.size() >= 2 || p.probs[k] < 0.15f) { break; }
+                    if (std::find(fams.begin(), fams.end(), k) != fams.end()) { continue; }
+                    Classification m = fromFamily(k, f, p.probs[k]);
+                    char b[80];
+                    snprintf(b, sizeof(b), "%s (%.0f%%)", m.label.c_str(), p.probs[k] * 100.0f);
+                    alts.push_back(b);
+                }
+                if (!fams.empty() && std::find(fams.begin(), fams.end(), p.family) == fams.end() && p.prob >= 0.5f) {
+                    why.push_back("the rules and the learned model disagree");
+                }
+            }
+        }
+        else { why.push_back("too wide to analyse: only its width and frequency are known"); }
+        if (rulesLabel != c.label) {
+            alts.push_back(rulesLabel + " (by the rules)");
+            why.push_back("the learned model overruled the rules");
+        }
+        if (f.snrDb > 0.0f && f.snrDb < 10.0f) {
+            char b[48];
+            snprintf(b, sizeof(b), "weak (%.0f dB above the noise)", f.snrDb);
+            why.push_back(b);
+        }
+        if (f.burstSeconds > 0.0f && f.burstSeconds < 0.05f) {
+            char b[48];
+            snprintf(b, sizeof(b), "only a %.0f ms burst seen", f.burstSeconds * 1000.0f);
+            why.push_back(b);
+        }
+        bool digitalGuess = c.label.find("digital") != std::string::npos || c.label.find("FSK") != std::string::npos ||
+                            c.label.find("PSK") != std::string::npos;
+        if (digitalGuess && f.symbolRate <= 0.0) { why.push_back("no symbol rate found"); }
+        if (fams.empty() && f.envelopeCvNoise > 0.0f) { why.push_back("no rule fits it exactly"); }
+        std::string s;
+        if (!alts.empty()) {
+            s = "might be ";
+            for (size_t i = 0; i < alts.size(); i++) { s += (i ? (i + 1 == alts.size() ? " or " : ", ") : "") + alts[i]; }
+        }
+        if (!why.empty()) {
+            s += s.empty() ? "unsure: " : "; ";
+            for (size_t i = 0; i < why.size(); i++) { s += (i ? ", " : "") + why[i]; }
+        }
+        return s.empty() ? "nothing points clearly to one type" : s;
+    }
+
+    static Classification classifyDecided(Features& f, double fHz, std::string& rulesLabel);
+
     Classification classify(Features& f, double fHz) {
+        std::string rulesLabel;
+        Classification c = classifyDecided(f, fHz, rulesLabel);
+        if (c.confidence < 0.6f) { c.unsure = unsureText(c, f, rulesLabel); }
+        return c;
+    }
+
+    static Classification classifyDecided(Features& f, double fHz, std::string& rulesLabel) {
         Classification c = classifyRules(f, fHz);
+        rulesLabel = c.label;
         if (f.envelopeCvNoise <= 0.0f) { return c; }   // not analysed (wideband): nothing for the model to look at
         Prediction p = predictFamily(f);
         if (!p.available) { return c; }
