@@ -263,7 +263,7 @@ private:
 
     static void fftRedraw(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
         ACARSDecoderModule* _this = (ACARSDecoderModule*)ctx;
-        if (_this->showWindow) { _this->drawMessageWindow(); }
+        if (_this->enabled && _this->showWindow) { _this->drawMessageWindow(); }
     }
 
     void drawMessageWindow() {

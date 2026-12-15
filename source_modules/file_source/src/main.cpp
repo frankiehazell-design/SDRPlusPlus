@@ -1,4 +1,4 @@
-#define NOMINMAX
+﻿#define NOMINMAX
 #include <imgui.h>
 #include <utils/flog.h>
 #include <module.h>
@@ -51,6 +51,8 @@ public:
         // (sample rate and frequency are applied by menuSelected when the source is selected)
         if (fileSelect.pathIsValid()) {
             openFile(false);
+            // SDR++ restores its saved frequency after loading modules, so re-apply the file's on start
+            pendingTune = true;
         }
     }
 
@@ -98,6 +100,10 @@ private:
         FileSourceModule* _this = (FileSourceModule*)ctx;
         if (_this->running) { return; }
         if (_this->reader == NULL) { return; }
+        if (_this->pendingTune) {
+            _this->pendingTune = false;
+            tuner::tune(tuner::TUNER_MODE_IQ_ONLY, "", _this->centerFreq);
+        }
         _this->running = true;
         _this->workerThread = _this->float32Mode ? std::thread(floatWorker, _this) : std::thread(worker, _this);
         flog::info("FileSourceModule '{0}': Start!", _this->name);
@@ -190,6 +196,8 @@ private:
 
         delete[] inBuf;
     }
+
+    bool pendingTune = false;
 
     double getFrequency(std::string filename) {
         std::regex expr("[0-9]+Hz");
