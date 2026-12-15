@@ -81,8 +81,47 @@ static void le(std::vector<uint8_t>& p, int at, int64_t v, int n) {
     for (int i = 0; i < n; i++) { p[at + i] = (uint8_t)((uint64_t)v >> (8 * i)); }
 }
 
+// Synthetic factory calibration: reference resistors, the standard RS41 temperature polynomial, a simple linear
+// humidity matrix (RH = 100 * Cp), type string RS41-SG; CRC over fragments 0..49
+static std::vector<uint8_t> makeCalibration() {
+    std::vector<uint8_t> c(CAL_FRAGMENTS * 16, 0);
+    auto f = [&](int at, float v) { memcpy(&c[at], &v, 4); };
+    f(61, 750.0f);
+    f(65, 1100.0f);
+    f(69, 0.0f);
+    f(73, 100.0f);
+    const float co[3] = { -243.911f, 0.187654f, 8.2e-06f };
+    for (int i = 0; i < 3; i++) {
+        f(77 + 4 * i, co[i]);
+        f(293 + 4 * i, co[i]);
+    }
+    f(89, 1.0f);
+    f(305, 1.0f);
+    f(117, 50.0f);
+    f(121, 1.0f);
+    f(125 + 4 * 6, 100.0f);
+    memcpy(&c[0x21 * 16 + 8], "RS41-SG", 7);
+    uint16_t crc = crc16ccitt(c.data() + 2, 50 * 16 - 2);
+    c[0] = (uint8_t)crc;
+    c[1] = (uint8_t)(crc >> 8);
+    return c;
+}
+
+static double flightTemp(double alt) { return 15.0 - 0.0065 * alt; }
+static double flightHum(int t) { return 80.0 - (t % 300) * 0.2; }
+
+// Counts for a resistance: f = g * (R + Rb) with g = 400, Rb = 50 for the sensor and both references
+static void tempCounts(double tC, uint32_t* m) {
+    const double c0 = -243.911f, c1 = 0.187654f, c2 = 8.2e-06f;
+    double r = (-c1 + std::sqrt(c1 * c1 - 4 * c2 * (c0 - tC))) / (2 * c2);
+    m[0] = (uint32_t)std::llround(400 * (r + 50));
+    m[1] = 400 * 800;
+    m[2] = 400 * 1150;
+}
+
 // Descrambled frame for second t of the flight
 static std::vector<uint8_t> buildFrame(const Flight& fl, int t) {
+    static const std::vector<uint8_t> cal = makeCalibration();
     std::vector<uint8_t> f(RS41_FRAME_STD, 0);
     for (int i = 0; i < 8; i++) { f[i] = RS41_HEADER_RAW[i] ^ RS41_MASK[i]; }
     f[0x38] = 0x0F;
@@ -91,9 +130,18 @@ static std::vector<uint8_t> buildFrame(const Flight& fl, int t) {
     le(st, 0, 1000 + t, 2);
     memcpy(&st[2], fl.serial.data(), 8);
     st[10] = 29;   // 2.9 V
+    st[23] = (uint8_t)(t % CAL_FRAGMENTS);
+    memcpy(&st[24], &cal[16 * (t % CAL_FRAGMENTS)], 16);
     putBlock(f, pos, 0x79, st);
-    std::vector<uint8_t> ptu(0x2A);
-    for (auto& b : ptu) { b = (uint8_t)rng(); }
+    std::vector<uint8_t> ptu(0x2A, 0);
+    uint32_t m[12] = {};
+    tempCounts(flightTemp(100 + fl.climb * t), m);
+    tempCounts(flightTemp(100 + fl.climb * t), m + 6);
+    double fh = 0.5 * (1 + flightHum(t) / 100.0);
+    m[4] = 100000;
+    m[5] = 500000;
+    m[3] = (uint32_t)std::llround(m[4] + fh * (m[5] - m[4]));
+    for (int i = 0; i < 12; i++) { le(ptu, 3 * i, m[i], 3); }
     putBlock(f, pos, 0x7A, ptu);
     std::vector<uint8_t> g1(0x1E, 0);
     le(g1, 0, 2400, 2);
@@ -212,6 +260,43 @@ static Result run(float snrDb, int frames, int flipBits = 0, double offsetHz = 0
     return r;
 }
 
+static void testPtu() {
+    Flight fl;
+    Rs41Calibration cal;
+    int firstPtu = -1, checked = 0, bad = 0;
+    for (int t = 0; t < 400; t++) {
+        auto f = buildFrame(fl, t);
+        Rs41Data d = parseRs41(f);
+        if (d.raw.hasCal) { cal.add(d.raw.calIndex, d.raw.calFrag); }
+        Ptu p = computePtu(cal, d.raw, d.hasGps ? d.altM : NAN);
+        if (!p.valid) { continue; }
+        if (firstPtu < 0) { firstPtu = t; }
+        double alt = 100 + fl.climb * t;
+        checked++;
+        if (std::fabs(p.tempC - flightTemp(alt)) > 0.05 || std::fabs(p.humidity - flightHum(t)) > 0.5 ||
+            std::fabs(p.pressureHpa - pressureFromAltitude(alt)) > 0.5 || p.pressureMeasured) {
+            if (bad++ < 3) { printf("  t=%d: T %.2f (%.2f) RH %.1f (%.1f) P %.1f\n", t, p.tempC, flightTemp(alt), p.humidity, flightHum(t), p.pressureHpa); }
+        }
+    }
+    printf("  calibration complete after %d frames; %d readings checked, %d wrong; type %s\n", firstPtu + 1, checked, bad, cal.sondeType().c_str());
+    CHECK(firstPtu == CAL_FRAGMENTS - 1, "PTU available after one calibration cycle (%d)", firstPtu);
+    CHECK(bad == 0 && checked > 300, "PTU values");
+    CHECK(cal.sondeType() == "RS41-SG" && !cal.hasPressureSensor(), "sonde type");
+    CHECK(std::fabs(pressureFromAltitude(0) - 1013.25) < 0.01 && std::fabs(pressureFromAltitude(11000) - 226.3) < 0.5 &&
+              std::fabs(pressureFromAltitude(20000) - 54.75) < 0.3,
+          "standard atmosphere");
+    // A corrupted fragment must not produce readings
+    Rs41Calibration c2;
+    auto good = makeCalibration();
+    for (int i = 0; i < CAL_FRAGMENTS; i++) {
+        uint8_t fr[16];
+        memcpy(fr, &good[16 * i], 16);
+        if (i == 7) { fr[3] ^= 0x40; }
+        c2.add(i, fr);
+    }
+    CHECK(!c2.complete(), "corrupted calibration rejected");
+}
+
 static void testDemod() {
     Result r = run(25, 20);
     printf("clean: %d of %d frames good, %d with GPS, max position error %.2f m, max velocity error %.3f m/s\n", r.good, r.sent, r.gps, r.maxPosErr, r.maxClimbErr);
@@ -261,12 +346,12 @@ static bool writeWav(const std::string& path, const std::vector<cf>& iq, int rat
 
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--wav") {
-        // 30 s at 240 kHz centred on 403.000 MHz; the sonde transmits on 403.000 MHz, flight time 3600..3630 s
+        // 60 s at 240 kHz centred on 403.000 MHz; the sonde transmits on 403.000 MHz, flight time 3600..3660 s (one full calibration cycle)
         const int FS = 240000;
         Flight fl;
         std::normal_distribution<float> g(0, 1);
         std::vector<cf> buf;
-        for (int t = 3600; t < 3630; t++) {
+        for (int t = 3600; t < 3660; t++) {
             auto bits = bitsFor(buildFrame(fl, t), 0);
             while ((int)bits.size() < 4800) { bits.push_back((rng() & 1) ? 1.0f : -1.0f); }
             bits.resize(4800);   // one second per frame
@@ -281,6 +366,7 @@ int main(int argc, char** argv) {
     }
     testReedSolomon();
     testCoordinates();
+    testPtu();
     testDemod();
     if (failures) {
         printf("%d check(s) FAILED\n", failures);

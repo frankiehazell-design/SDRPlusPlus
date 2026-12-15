@@ -226,7 +226,9 @@ namespace sonde {
                     }
                     d.batteryV = p[10] / 10.0;
                     d.valid = true;
+                    readStatusCal(p, len, d.raw);
                 }
+                else if (id == 0x7A) { readPtu(p, len, d.raw); }
                 else if (id == 0x7C && len >= 6) {
                     d.gpsWeek = u16(p);
                     d.gpsTow = (uint32_t)i32(p + 2) / 1000.0;

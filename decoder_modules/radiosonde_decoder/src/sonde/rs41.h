@@ -1,4 +1,5 @@
 #pragma once
+#include "ptu.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -36,6 +37,7 @@ namespace sonde {
         int blocksOk = 0, blocksBad = 0;
         int rsCorrected = 0;   // -1: not correctable
         bool extended = false;
+        Rs41Raw raw;   // calibration fragment and PTU counts
     };
 
     // frame: descrambled, 320 or 518 bytes

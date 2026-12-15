@@ -102,6 +102,9 @@ private:
         bool burst = false;
         double lastSeen = 0;
         uint64_t frames = 0, corrected = 0;
+        sonde::Rs41Calibration cal;
+        sonde::Ptu ptu;
+        std::string type;
     };
 
     static double nowSec() {
@@ -131,6 +134,14 @@ private:
         s.frames++;
         if (d.rsCorrected > 0) { s.corrected++; }
         s.lastSeen = nowSec();
+        // Calibration arrives one fragment per frame; with it, the PTU counts become weather readings
+        if (d.raw.hasCal) { s.cal.add(d.raw.calIndex, d.raw.calFrag); }
+        if (s.type.empty()) { s.type = s.cal.sondeType(); }
+        if (d.raw.hasPtu && s.cal.complete()) {
+            double alt = d.hasGps ? d.altM : (s.last.hasGps ? s.last.altM : NAN);
+            sonde::Ptu p = sonde::computePtu(s.cal, d.raw, alt);
+            if (p.valid) { s.ptu = p; }
+        }
         if (d.hasGps) {
             s.track.push_back({ d.lat, d.lon, d.altM });
             if (s.track.size() > 20000) { s.track.erase(s.track.begin()); }
@@ -242,7 +253,7 @@ private:
                     ImGui::TextUnformatted(v.c_str());
                 };
                 char b[160];
-                snprintf(b, sizeof(b), "%s  (RS41, frame %d)", sel->serial.c_str(), d.frameNumber);
+                snprintf(b, sizeof(b), "%s  (%s, frame %d)", sel->serial.c_str(), sel->type.empty() ? "RS41" : sel->type.c_str(), d.frameNumber);
                 row("Sonde", b);
                 if (d.hasGps) {
                     snprintf(b, sizeof(b), "%.5f, %.5f", d.lat, d.lon);
@@ -260,7 +271,23 @@ private:
                         row("From you", b);
                     }
                 }
-                if (d.gpsWeek > 0) { row("GPS time (UTC)", sonde::gpsToUtc(d.gpsWeek, d.gpsTow)); }
+                if (sel->ptu.valid) {
+                    const auto& p = sel->ptu;
+                    snprintf(b, sizeof(b), "%.1f C", p.tempC);
+                    row("Temperature", b);
+                    if (p.humidity >= 0) {
+                        snprintf(b, sizeof(b), "%.0f %%  (sensor at %.1f C)", p.humidity, p.sensorTempC);
+                        row("Humidity", b);
+                    }
+                    if (p.pressureHpa > 0) {
+                        snprintf(b, sizeof(b), "%.1f hPa%s", p.pressureHpa, p.pressureMeasured ? "" : "  (from GPS altitude)");
+                        row("Pressure", b);
+                    }
+                }
+                else {
+                    snprintf(b, sizeof(b), "receiving calibration, %d of %d fragments", sel->cal.count, sonde::CAL_FRAGMENTS);
+                    row("Weather", b);
+                }                if (d.gpsWeek > 0) { row("GPS time (UTC)", sonde::gpsToUtc(d.gpsWeek, d.gpsTow)); }
                 snprintf(b, sizeof(b), "%d satellites, battery %.1f V", d.sats, d.batteryV);
                 row("Status", b);
                 snprintf(b, sizeof(b), "%llu frames, %llu repaired by Reed-Solomon, last %.0f s ago", (unsigned long long)sel->frames,
