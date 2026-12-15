@@ -74,6 +74,166 @@ HackRF IQ --> FFT (shared with waterfall) --> channel detector --> per-channel V
 - Constants (training sequences, scrambler, interleaver, puncturing, Reed-Muller matrix, PDU layouts) follow EN 300 392-2; osmo-tetra was used as a cross-check, and no code was copied from it.
 - Tests (`test/tetra_test.cpp`) build a synthetic downlink. Cell decoded reliably down to about 7–8 dB Es/N0 (about 6 dB C/N in 25 kHz); no false cells from noise. `tetra_test --wav <folder>` writes a 20 s test recording for File Source. Not yet checked against a real base station.
 
+### `adsb_decoder` (built)
+
+- VFO 2.5 MHz wide at 4 MHz (4 samples per µs). Magnitude, median noise floor, Mode S preamble test (pulses at 0, 1, 3.5 and 4.5 µs), then 56 or 112 PPM bits.
+- CRC-24 checking: DF17/18 must pass or be fixed by a single-bit correction (only for aircraft already seen); DF11 may carry an interrogator code; DF0/4/5/16/20/21 are accepted when their address/parity matches an aircraft seen recently.
+- **Decoded:** identification and callsign, airborne position (global CPR from an even/odd pair, then local), barometric altitude (12- and 13-bit, Gillham as well), ground speed, track, airspeed/heading, vertical rate, squawk, emergency status. The ICAO address gives the country of registration.
+- **UI:** sortable aircraft table (emergency squawks 7500/7600/7700 highlighted in red) and a radar view with range rings, track-rotated symbols and trails. Set your receiver location in the menu for distance and bearing; positions over 600 km from it are rejected.
+- Tests (`test/adsb_test.cpp`) check the published examples from *The 1090 MHz Riddle* (KLM1023, a CPR pair giving 52.2572 N 3.9194 E at 38,000 ft, and a velocity of 159 kt / 182.9° / −832 ft/min), single-bit correction, a four-aircraft synthetic scene and noise. About 96% of frames decoded at 12 dB pulse SNR and 79% at 10 dB; no aircraft from noise. `adsb_test --wav <folder>` writes an 8 s test recording at 1090 MHz. Not yet checked against real aircraft.
+
+![ADS-B decoder](adsb-decoder-screenshot.png)
+
+### `ais_decoder` (built)
+
+- One VFO, 60 kHz wide at 96 kHz, centred on 162.000 MHz; both channels decoded at once (A, 161.975 MHz, at −25 kHz; B, 162.025 MHz, at +25 kHz).
+- Per channel: frequency shift, 10 kHz low-pass, decimate to 48 kHz (5 samples per bit), FM discriminator, frequency-offset removal measured from the start of each burst (copes with a few kHz of HackRF error), one-bit post-detection filter, then five decoders, one per sample phase. NRZI, HDLC flags, bit de-stuffing and CRC-16 (X.25); duplicates across phases are dropped.
+- **Decoded:** message types 1–3 (class A position), 4/11 (base station), 5 (static and voyage: name, callsign, IMO, type, size, draught, destination, ETA), 9 (SAR aircraft), 18/19 (class B), 21 (aids to navigation), 24 (class B static) and 27 (long range). Flag state from the MMSI. AIS-SART, MOB and EPIRB devices are highlighted.
+- **UI:** sortable vessel table, a map with headings and trails, and a message log with the NMEA sentences. **NMEA output over UDP** (default 127.0.0.1:10110) for OpenCPN and other chart programs.
+- Tests (`test/ais_test.cpp`) check two published sentences (a type 1 report for MMSI 371798000 and the type 5 report of EVER DIADEM), NMEA armouring and checksums, synthetic GMSK bursts on both channels with ships' own frequency errors, ±3 kHz receiver error and noise. All bursts decoded at 15 dB SNR (in 25 kHz), 84% at 12 dB; nothing decoded from noise. `ais_test --wav <folder>` writes a 20 s recording at 162 MHz. Not yet checked against real ships.
+
+![AIS decoder](ais-decoder-screenshot.png)
+
+### `aprs_decoder` (built)
+
+- VFO 12.5 kHz wide (adjustable 8–20 kHz) at 48 kHz, FM discriminator, then sliding one-bit correlators for the 1200 Hz mark and 2200 Hz space tones. Three slicers with different mark/space balance (flat, pre-emphasised, de-emphasised audio), each with its own bit-clock PLL; NRZI, HDLC and CRC-16; duplicates dropped.
+- **AX.25:** addresses with SSIDs, digipeater path with "has been repeated" marks, TNC2 monitor format.
+- **APRS:** uncompressed and compressed positions (with and without timestamps), course/speed and altitude extensions, Mic-E (latitude from the destination, speed, course, altitude, radio-type markers removed), messages with IDs, objects and items (including killed ones), status, weather reports (wind, gust, temperature, rain, humidity, pressure), telemetry passed through.
+- **UI:** quick-tune buttons for 144.800 (Europe/UK), 144.390 (North America) and 145.825 MHz (ISS); packet log with the raw TNC2 line on hover; stations table with distance and weather; map with trails.
+- Receive only: nothing is gated to APRS-IS or transmitted.
+- Tests (`test/aprs_test.cpp`) check examples from the APRS 1.0.1 specification (uncompressed, compressed, Mic-E, message, object, item, weather, status), a hand-encoded UK Mic-E packet, AX.25 round trips, and synthetic AFSK over FM: everything decoded with ±6 dB tone twist and a +300 ppm transmitter clock; 59/60 at 10 dB SNR (in 12.5 kHz), 18/60 at 8 dB; nothing decoded from noise. `aprs_test --wav <folder>` writes a 30 s recording at 144.800 MHz. Not yet checked against real APRS traffic.
+
+![APRS decoder](aprs-decoder-screenshot.png)
+
+### `radiosonde_decoder` (built: Vaisala RS41)
+
+- VFO 12 kHz at 48 kHz, 6.5 kHz channel filter, FM discriminator with slow frequency-offset removal, half-bit smoothing, bit-clock PLL at 4800 Bd. The 64-bit frame header is searched with up to 4 bit errors, in either FM polarity.
+- Frames are descrambled with the 64-byte RS41 mask, read as 320 or 518 bytes (from the frame-type byte), then repaired with **Reed–Solomon RS(255,231)** (two interleaved codewords, up to 12 byte errors each). A repaired frame is only used if the block CRCs pass; otherwise the raw frame is checked block by block.
+- **Decoded:** serial number, frame counter, battery voltage, GPS week and time (shown in UTC), ECEF position and velocity converted to latitude, longitude, altitude, climb rate, ground speed and heading; satellite count. Burst is detected when the sonde falls well below its highest point.
+- **Not decoded yet:** temperature, humidity and pressure, which need the calibration data spread over 51 sub-frames; ozone and other extra sensors (XDATA).
+- **UI:** the latest sonde's details, distance, azimuth and elevation from your location, an altitude plot, and a map of the flight path coloured by altitude.
+- Frame constants (scrambling mask, header, block layout, CRC) were checked against rs1729's open-source RS41 decoder; no code was copied. Reed–Solomon parameters (GF(2^8) with 0x11D, first root α^0) are the commonly documented ones; if they were wrong, frames would still be decoded through the block CRCs, just without repair.
+- Tests (`test/sonde_test.cpp`) check Reed–Solomon (all codewords with up to 12 errors corrected; nothing miscorrected beyond that), ECEF conversion, GPS time, and synthetic GFSK frames: position within 1 cm and velocity within 1 cm/s, both FM polarities, a 1.5 kHz offset, 12 bit errors per frame repaired, every frame decoded down to 8 dB SNR (in 12 kHz), and nothing from noise. `sonde_test --wav <folder>` writes a 30 s recording at 403.000 MHz. Not yet checked against a real sonde.
+
+![Radiosonde decoder](radiosonde-decoder-screenshot.png)
+
+### `dmr_decoder` (built: DMR, dPMR, NXDN metadata)
+
+- **Metadata only.** It shows who is calling whom and when. It never decodes voice: AMBE+2 is patent-encumbered and is not in this fork. It never decrypts: encrypted calls are only marked "encrypted".
+- **Your responsibility.** The menu shows a notice, and nothing is decoded until you tick "I understand and accept". In the UK, the Wireless Telegraphy Act 2006 makes it an offence to use or pass on the content of messages you are not authorised to receive.
+- **Signal chain:**
+  - VFO: 12.5 kHz wide, sampled at 48 kHz.
+  - Two FM discriminators, each with a root-raised-cosine matched filter: one at 4800 symbols/s (DMR, NXDN96) and one at 2400 symbols/s (dPMR, NXDN48).
+  - Sync search: normalised correlation against the known sync words. Gain and offset are estimated from the sync itself.
+- **DMR, Tier I/II:**
+  - **Sync words:** base station, mobile and direct-mode (TS1/TS2).
+  - **Timeslot:** from the CACH TC bit on repeaters, or from the direct-mode sync word.
+  - **Coding used:** slot type with Golay(20,8); BPTC(196,96) with iterative Hamming correction; full link control checked with RS(12,9) (header and terminator masks); CSBK and data headers checked with CRC-CCITT and their masks.
+  - **Decoded:**
+    - colour code
+    - group (talkgroup) and private calls, with source and destination IDs, from the voice header, the terminator, or the embedded LC when you join mid-call (late entry)
+    - emergency flag
+    - encryption, from the privacy bit, the PI header or the EMB PI bit
+    - CSBK names (preamble, aloha, call alert, …)
+    - data headers (type, source and destination)
+  - **Not decoded:** voice, Tier III trunking details, data payloads.
+- **dPMR:**
+  - FS1 and FS2 frame sync.
+  - The control channel (CCH): descrambled, deinterleaved, CRC-7 checked. The called and own IDs are rebuilt from the frame pair and shown in 7-digit dialling form.
+  - Scrambled calls (version 3) are flagged.
+- **NXDN48 and NXDN96:**
+  - Frame sync word.
+  - LICH: descrambled with the PN9 sequence, parity checked. It gives the channel type (control, traffic, direct), function and direction.
+  - Two consistent frames are needed before NXDN is reported.
+  - Unit and group IDs are not decoded yet: they need the convolutional decoder for SACCH/FACCH.
+- **Rejecting noise:**
+  - A DMR data burst counts only if its BPTC block is consistent and its RS or CRC check passes.
+  - A voice sync counts only when the next superframe's sync arrives 360 ms later.
+- **UI:**
+  - "On air now": active call per timeslot.
+  - "Heard": radios and talkgroups, with call counts and an encrypted flag.
+  - Event log: time, protocol, slot, colour code, event, from, to, details.
+- **Sources and checks:**
+  - Coding facts came from ETSI TS 102 361 as documented in the open-source dmr_utils3 and DSD-FME projects. No code was copied.
+  - Golay(20,8) matches the published value for 0x01.
+  - The RS(12,9) codeword is checked to vanish at α, α², α³.
+  - For the dmr_utils3 test vector we compute masked parity `DA D4 5A`. That file's comment says `DA 4D 5A`, which looks like a swapped nibble.
+  - The dPMR CCH layout (scrambler, interleaver, Hamming data positions) is the least certain part. The decoder tries both common conventions and relies on CRC-7.
+- **Tests** (`test/dmr_test.cpp`):
+  - Coding round trips and error correction.
+  - A repeater with a TS1 group call and TS2 CSBK/data header.
+  - Late entry into an encrypted private call.
+  - A direct-mode emergency call.
+  - NXDN48/96 and dPMR calls.
+  - 20 s of noise with no detections.
+  - DMR call header decoded 10/10 at 9 dB SNR (in 12.5 kHz) and 9/10 at 6 dB.
+  - `dmr_test --wav <folder>` writes a recording at 439.000 MHz.
+  - Not yet checked against real DMR, dPMR or NXDN transmissions.
+
+![DMR decoder](dmr-decoder-screenshot.png)
+
+### `ism_decoder` (built: 433/868 MHz OOK sensors and remotes)
+
+- **VFO:** 200 kHz wide at 250 kHz. Every device inside it is heard, and its frequency is measured from the carrier phase.
+- **Quick-tune:** 433.92 MHz, 868.3 MHz and 315 MHz.
+- **Pulse detector:**
+  - Power is averaged over 64 µs and compared with a tracked noise floor. A pulse starts 6 dB above the floor (adjustable).
+  - Inside a packet, both edges are timed at half the pulse power, so pulse and gap widths come out true.
+  - A 12 ms silence ends a packet.
+- **Pulse analyser** (like rtl_433's `-A`):
+  - Clusters the pulse and gap widths and decides the coding: **PWM**, **PPM** or **Manchester**.
+  - Splits the packet into rows at sync gaps.
+  - Shows each row as bits in hex. Unknown devices are therefore still useful to look at.
+- **Devices decoded** (a message must repeat at least twice to count):
+  - **Nexus-TH** and compatible weather sensors: ID, channel, temperature, humidity, battery.
+  - **Prologue** sensors.
+  - **EV1527 / PT2262**-style remotes, doorbells, and PIR or door sensors: 20-bit device code and 4 data bits.
+  - The formats follow public descriptions of these devices. No rtl_433 code was used.
+- **Not yet:** FSK sensors (many 868 MHz devices) and more device formats.
+- **UI:**
+  - Devices table: model, ID, channel, temperature, humidity, battery, frequency, times seen.
+  - Packet log with coding, timings and rows of bits.
+- **Tests** (`test/ism_test.cpp`):
+  - Each format decodes, including a Manchester message that starts with 0 and ends with 1.
+  - Frequency offset is measured to within 2 Hz.
+  - Two devices in quick succession are both decoded.
+  - 20 s of noise gives no packets.
+  - Nexus decodes 20/20 at every SNR tried, down to 6 dB in 250 kHz, with no wrong readings.
+  - `ism_test --wav <folder>` writes a 1 MHz recording at 433.92 MHz with four devices.
+  - Not yet checked against real devices.
+
+![ISM decoder](ism-decoder-screenshot.png)
+
+### `apt_decoder` (built: NOAA APT images)
+
+- **Signal chain:**
+  - VFO: 40 kHz wide at 48 kHz.
+  - FM discriminator.
+  - The 2400 Hz subcarrier is mixed to 0 Hz and low-passed at 2.1 kHz. Its envelope is resampled to 4160 pixels/s.
+- **Line sync:**
+  - Sync A (7 cycles at 1040 Hz) is found by correlation.
+  - Each line is measured between successive syncs and stretched to exactly 2080 pixels, which absorbs Doppler shift and clock error.
+  - A new lock counts only when sync A repeats one line later and sync B sits half a line after it. Noise therefore never draws lines.
+  - Once locked, it carries on through up to 8 noisy lines.
+- **NOAA ended APT in 2025.** For that reason the decoder also reads **FM-demodulated audio WAVs** (16-bit, any sample rate, mono or stereo). Most archived NOAA passes are in this form, typically 11025 Hz. The WAV is decoded on a background thread into the same image.
+- **UI:**
+  - Tune buttons for NOAA 15, 18 and 19.
+  - The image is shown as both channels, channel A (visible) or channel B (infrared).
+  - Black and white levels are set automatically from the 0.5% and 99.5% points.
+  - "Rotate 180" for northbound passes.
+  - "Save PNG" writes to `<root>/apt/`.
+- **Not done:** calibration from the telemetry wedges, colour or false-colour enhancement, map overlays.
+- **Tests** (`test/apt_test.cpp`):
+  - Synthetic APT with the real line layout (syncs, minute markers, wedges, two channels), AM then FM.
+  - Every line matches the source scene (correlation above 0.98) at 25, 14 and 10 dB, and at ±500 ppm clock/Doppler error, with sync B aligned in every line.
+  - An 11025 Hz audio WAV decodes the same way.
+  - 20 s of noise draws no lines.
+  - PNG output checked.
+  - `apt_test --wav <folder>` writes a 3-minute recording at 137.100 MHz.
+  - Not yet checked against a real recording.
+
+![APT decoder](apt-decoder-screenshot.png)
+
 ## Legal note
 
 Spotting and labelling signal types is generally fine. Decoding the **contents** of some services (TETRA in particular, and in some countries ACARS too) can be illegal to listen to, record or pass on without authorisation, depending on the country. Check the rules where you live before using the decoders on live traffic.

@@ -1,4 +1,4 @@
-#include <imgui.h>
+﻿#include <imgui.h>
 #include <imgui_internal.h>
 #include <config.h>
 #include <core.h>
@@ -201,8 +201,7 @@ private:
         const std::string& module = s.cls.decoder;
         std::string inst = findInstance(module);
         if (inst.empty()) {
-            inst = (module == "acars_decoder") ? "ACARS Decoder" : (module == "pager_decoder") ? "Pager Decoder" :
-                   (module == "tetra_decoder") ? "TETRA Decoder" : module;
+            inst = instanceNameFor(module);
             if (core::moduleManager.createInstance(inst, module)) {
                 flog::error("Signal Identifier: could not create a '{}' instance", module);
                 return;
@@ -211,6 +210,20 @@ private:
         }
         if (!core::moduleManager.instanceEnabled(inst)) { core::moduleManager.enableInstance(inst); }
         tuner::tune(tuner::TUNER_MODE_NORMAL, inst, s.freqHz);
+    }
+
+    // Friendly instance names for the decoders in this fork
+    static std::string instanceNameFor(const std::string& module) {
+        static const std::pair<const char*, const char*> names[] = {
+            { "acars_decoder", "ACARS Decoder" }, { "pager_decoder", "Pager Decoder" }, { "tetra_decoder", "TETRA Decoder" },
+            { "adsb_decoder", "ADS-B Decoder" }, { "ais_decoder", "AIS Decoder" }, { "aprs_decoder", "APRS Decoder" },
+            { "radiosonde_decoder", "Radiosonde Decoder" }, { "dmr_decoder", "DMR Decoder" },
+            { "ism_decoder", "ISM Sensor Decoder" }, { "apt_decoder", "NOAA APT Decoder" },
+        };
+        for (const auto& [m, n] : names) {
+            if (module == m) { return n; }
+        }
+        return module;
     }
 
     static std::string findInstance(const std::string& module) {

@@ -39,6 +39,10 @@ namespace sigid {
         bool tetraBand(double hz) { return inMHz(hz, 380.0, 400.0) || inMHz(hz, 410.0, 430.0) || inMHz(hz, 450.0, 470.0) || inMHz(hz, 870.0, 876.0) || inMHz(hz, 915.0, 921.0); }
         bool aisFreq(double hz) { return std::abs(hz - 161.975e6) < 15e3 || std::abs(hz - 162.025e6) < 15e3; }
         bool broadcastFm(double hz) { return inMHz(hz, 64.0, 108.5); }
+        bool aprsFreq(double hz) { return std::abs(hz - 144.800e6) < 8e3 || std::abs(hz - 144.390e6) < 8e3 || std::abs(hz - 145.825e6) < 15e3; }
+        bool sondeBand(double hz) { return inMHz(hz, 400.0, 406.1); }
+        bool aptFreq(double hz) { return std::abs(hz - 137.100e6) < 30e3 || std::abs(hz - 137.620e6) < 30e3 || std::abs(hz - 137.9125e6) < 30e3; }
+        bool ismBand(double hz) { return inMHz(hz, 433.05, 434.79) || inMHz(hz, 868.0, 870.0) || inMHz(hz, 314.9, 315.1); }
     }
 
     Classification classify(const Features& f, double fHz) {
@@ -48,11 +52,16 @@ namespace sigid {
 
         // Very wide: label from bandwidth and frequency only
         if (bw > 400000.0) {
-            if (inMHz(fHz, 1088.0, 1092.0)) { c = make("ADS-B / Mode S", "1090 MHz pulses, " + bwS, 0.7f); }
+            if (inMHz(fHz, 1088.0, 1092.0)) { c = make("ADS-B / Mode S", "1090 MHz pulses, " + bwS, 0.7f, "adsb_decoder"); }
             else if (inMHz(fHz, 174.0, 240.0) && bw > 1.2e6 && bw < 1.8e6) { c = make("DAB (likely)", "OFDM, " + bwS, 0.6f); }
             else if (bw > 4.0e6) { c = make("Wideband (TV/LTE/Wi-Fi?)", bwS, 0.3f); }
             else { c = make("Wideband signal", bwS, 0.3f); }
             return c;
+        }
+
+        // Short-range devices (weather sensors, remotes, TPMS): OOK or FSK bursts in the ISM bands
+        if (ismBand(fHz) && !(f.carrierRatio > 0.8f && bw < 800.0)) {
+            return make("ISM device (433/868 MHz)", "OOK/FSK bursts, " + bwS, 0.6f, "ism_decoder");
         }
 
         // Narrow, unmodulated
@@ -90,10 +99,11 @@ namespace sigid {
                 const double rs = f.symbolRate;
                 std::string base = fmtRate(rs) + ", " + bwS;
                 // 9600 Bd on the AIS channels is specific enough on its own
-                if (near(rs, 9600) && aisFreq(fHz)) { return make("AIS", "GMSK " + base, 0.9f); }
+                if (near(rs, 9600) && aisFreq(fHz)) { return make("AIS", "GMSK " + base, 0.9f, "ais_decoder"); }
+                if (near(rs, 4800) && sondeBand(fHz) && f.fskLevels != 4) { return make("Radiosonde (RS41)", "GFSK " + base, 0.85f, "radiosonde_decoder"); }
                 if (f.fskLevels == 4) {
-                    if (near(rs, 4800)) { return make("DMR / P25", "4FSK " + base, 0.75f); }
-                    if (near(rs, 2400)) { return make("dPMR / NXDN", "4FSK " + base, 0.65f); }
+                    if (near(rs, 4800)) { return make("DMR / P25", "4FSK " + base, 0.75f, "dmr_decoder"); }
+                    if (near(rs, 2400)) { return make("dPMR / NXDN", "4FSK " + base, 0.65f, "dmr_decoder"); }
                     if (near(rs, 3600)) { return make("YSF / System Fusion", "4FSK " + base, 0.5f); }
                     return make("4FSK digital", "4FSK " + base, 0.4f);
                 }
@@ -105,6 +115,12 @@ namespace sigid {
                     return make("FLEX pager", "2FSK " + base, 0.55f);
                 }
                 return make("FSK digital", "2FSK " + base, 0.4f);
+            }
+            if (aptFreq(fHz) && bw >= 25000.0 && bw <= 60000.0) {
+                return make("NOAA APT (likely)", "FM, 2400 Hz subcarrier, " + bwS, 0.75f, "apt_decoder");
+            }
+            if (aprsFreq(fHz) && bw >= 4000.0 && bw <= 20000.0) {
+                return make("APRS packet", "FM, 1200 Bd AFSK, " + bwS, 0.8f, "aprs_decoder");
             }
             if (bw >= 4000.0 && bw <= 30000.0) {
                 return make("NFM voice", "FM, " + bwS, 0.6f, "radio:NFM");

@@ -51,6 +51,13 @@ option(OPT_BUILD_PORTAUDIO_SINK "Build PortAudio Sink Module (Dependencies: port
 
 # Decoders
 option(OPT_BUILD_ACARS_DECODER "Build the ACARS aircraft datalink decoder (no dependencies required)" ON)
+option(OPT_BUILD_ADSB_DECODER "Build the ADS-B / Mode S aircraft decoder (no dependencies required)" ON)
+option(OPT_BUILD_AIS_DECODER "Build the AIS ship decoder (no dependencies required)" ON)
+option(OPT_BUILD_APRS_DECODER "Build the APRS packet decoder (no dependencies required)" ON)
+option(OPT_BUILD_RADIOSONDE_DECODER "Build the RS41 radiosonde decoder (no dependencies required)" ON)
+option(OPT_BUILD_DMR_DECODER "DMR / dPMR / NXDN metadata decoder" ON)
+option(OPT_BUILD_ISM_DECODER "433/868 MHz OOK sensor decoder" ON)
+option(OPT_BUILD_APT_DECODER "NOAA APT weather image decoder" ON)
 option(OPT_BUILD_ATV_DECODER "Build ATV decoder (no dependencies required)" ON)
 option(OPT_BUILD_TETRA_DECODER "Build the TETRA cell broadcast decoder (no dependencies required)" ON)
 option(OPT_BUILD_DAB_DECODER "Build the DAB/DAB+ decoder (no dependencies required)" OFF)
@@ -274,6 +281,34 @@ endif (OPT_BUILD_NEW_PORTAUDIO_SINK)
 if (OPT_BUILD_ACARS_DECODER)
 add_subdirectory("decoder_modules/acars_decoder")
 endif (OPT_BUILD_ACARS_DECODER)
+
+if (OPT_BUILD_ADSB_DECODER)
+add_subdirectory("decoder_modules/adsb_decoder")
+endif (OPT_BUILD_ADSB_DECODER)
+
+if (OPT_BUILD_AIS_DECODER)
+add_subdirectory("decoder_modules/ais_decoder")
+endif (OPT_BUILD_AIS_DECODER)
+
+if (OPT_BUILD_APRS_DECODER)
+add_subdirectory("decoder_modules/aprs_decoder")
+endif (OPT_BUILD_APRS_DECODER)
+
+if (OPT_BUILD_RADIOSONDE_DECODER)
+add_subdirectory("decoder_modules/radiosonde_decoder")
+endif (OPT_BUILD_RADIOSONDE_DECODER)
+
+if (OPT_BUILD_DMR_DECODER)
+add_subdirectory("decoder_modules/dmr_decoder")
+endif (OPT_BUILD_DMR_DECODER)
+
+if (OPT_BUILD_ISM_DECODER)
+add_subdirectory("decoder_modules/ism_decoder")
+endif (OPT_BUILD_ISM_DECODER)
+
+if (OPT_BUILD_APT_DECODER)
+add_subdirectory("decoder_modules/apt_decoder")
+endif (OPT_BUILD_APT_DECODER)
 
 if (OPT_BUILD_TETRA_DECODER)
 add_subdirectory("decoder_modules/tetra_decoder")

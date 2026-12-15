@@ -23,6 +23,9 @@ foreach ($dll in "hackrf.dll", "libusb-1.0.dll", "pthreadVC3.dll") {
     $src = Join-Path $DepsDir "bin\$dll"
     if (Test-Path $src) { Copy-Item $src $bin -Force }
 }
+# Runtime DLL for the RTL-SDR source (vcpkg install rtlsdr:x64-windows)
+$rtl = "C:\dev\vcpkg\installed\x64-windows\bin\rtlsdr.dll"
+if (Test-Path $rtl) { Copy-Item $rtl $bin -Force }
 
 # Every module DLL built for this configuration
 $modules = Get-ChildItem (Join-Path $repo "build") -Recurse -Filter *.dll |
@@ -43,12 +46,16 @@ if (Test-Path $cfgPath) {
     $cfg = [pscustomobject]@{ modules = @($modules) }
 }
 # Make sure this fork's own modules have an instance in older configs
-$forkModules = @{ "ACARS Decoder" = "acars_decoder"; "Signal Identifier" = "signal_identifier"; "TETRA Decoder" = "tetra_decoder" }
+$forkModules = @{ "ACARS Decoder" = "acars_decoder"; "Signal Identifier" = "signal_identifier"; "TETRA Decoder" = "tetra_decoder"; "ADS-B Decoder" = "adsb_decoder"; "NOAA APT Decoder" = "apt_decoder"; "ISM Sensor Decoder" = "ism_decoder"; "DMR Decoder" = "dmr_decoder"; "Radiosonde Decoder" = "radiosonde_decoder"; "APRS Decoder" = "aprs_decoder"; "AIS Decoder" = "ais_decoder" }
 if ($cfg.PSObject.Properties.Name -contains "moduleInstances") {
     foreach ($inst in $forkModules.Keys) {
         if (-not ($cfg.moduleInstances.PSObject.Properties.Name -contains $inst)) {
             $cfg.moduleInstances | Add-Member -NotePropertyName $inst -NotePropertyValue ([pscustomobject]@{ module = $forkModules[$inst]; enabled = $false })
         }
+    }
+    # Sources are enabled so they appear in the Source list
+    if (-not ($cfg.moduleInstances.PSObject.Properties.Name -contains "RTL-SDR Source")) {
+        $cfg.moduleInstances | Add-Member -NotePropertyName "RTL-SDR Source" -NotePropertyValue ([pscustomobject]@{ module = "rtl_sdr_source"; enabled = $true })
     }
 }
 
