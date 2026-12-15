@@ -111,7 +111,13 @@ namespace lrpt {
         // Strip (row of 8 lines) for each packet, the same for all channels: from the scan times when they step
         // regularly, else from each channel's packet sequence count (14 packets a strip), else by counting each
         // channel's block numbers wrapping round
-        std::vector<int> place(int& strips);
+        std::vector<int> place(int& strips);   // cached
+        std::vector<int> placeAll(int& strips);
+        std::vector<int> layout_;
+        size_t layoutN_ = 0;
+        int layoutStrips_ = 0;
+        std::map<int, int> lines_;     // channelLines() for linesN_ packets
+        size_t linesN_ = 0;
         std::vector<uint8_t> render(int apid, const std::vector<int>& strip, int strips);
     };
 

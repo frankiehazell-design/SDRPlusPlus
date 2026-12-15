@@ -112,12 +112,6 @@ namespace sigid {
             else { c = make("Wideband signal", bwS, 0.3f); }
             return c;
         }
-        // Meteor-M LRPT weather pictures: QPSK at 72 kBd, about 120 kHz wide, on 137.1 or 137.9 MHz
-        if ((std::abs(fHz - 137.100e6) < 40e3 || std::abs(fHz - 137.900e6) < 40e3) && bw > 80000.0 && bw < 170000.0) {
-            bool rate = f.symbolRate > 0.0 && near(f.symbolRate, 72000, 0.05);
-            return make("Meteor-M LRPT", "QPSK " + (rate ? fmtRate(f.symbolRate) + ", " : std::string("72 kBd expected, ")) + bwS,
-                        rate ? 0.9f : 0.7f, "meteor_demodulator");
-        }
         // TETRA handset (uplink, or direct mode): one burst per 56.67 ms TDMA frame, 1 to 3 slots of 14.17 ms long,
         // in a 25 kHz channel. DMR's 2-slot bursts (27.5 ms every 60 ms, 12.5 kHz) are told apart by the period.
         if (f.burstCount >= 2 && f.burstPeriodSec > 0.0f && std::abs(f.burstPeriodSec - 0.05667) < 0.0015 && bw > 12000.0 &&
@@ -249,6 +243,15 @@ namespace sigid {
         }
 
         // Envelope varies, no AM carrier: linear digital modulation, SSB or noise-like
+        // Meteor-M LRPT weather pictures: QPSK at 72 kBd, about 120 kHz wide, on 137.1 or 137.9 MHz. Here, after the
+        // AM-carrier and constant-envelope (FM) cases, so only a signal whose envelope varies like linear modulation
+        // gets it. Without the 72 kBd symbol line it stays below the default auto-record confidence.
+        if ((std::abs(fHz - 137.100e6) < 40e3 || std::abs(fHz - 137.900e6) < 40e3) && bw > 80000.0 && bw < 170000.0) {
+            bool rate = f.symbolRate > 0.0 && near(f.symbolRate, 72000, 0.05);
+            return make(rate ? "Meteor-M LRPT" : "Meteor-M LRPT (likely)",
+                        "QPSK " + (rate ? fmtRate(f.symbolRate) + ", " : std::string("72 kBd not seen, ")) + bwS, rate ? 0.9f : 0.55f,
+                        "meteor_demodulator");
+        }
         // VDL Mode 2 bursts: D8PSK at 10.5 kBd in the top of the airband
         if (vdl2Band(fHz) && bw >= 6000.0 && bw <= 25000.0) {
             bool rate = f.symbolRate > 0.0 && near(f.symbolRate, 10500, 0.05);

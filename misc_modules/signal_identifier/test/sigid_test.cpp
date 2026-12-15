@@ -284,6 +284,11 @@ int main(int argc, char** argv) {
         addNfmVoice(s, 137.4e6, 0.04);
     }, { { 137.900e6, "Meteor-M LRPT" } });
 
+    // A wide FM signal on a Meteor frequency is not LRPT: the envelope is constant
+    runScene("Wide FM on 137.9 MHz (not LRPT)", 137.7e6, [](Scene& s) {
+        addFm(s, 137.900e6, 0.05, [](double t) { return 40000.0 * std::sin(2 * 3.14159265 * 1000.0 * t) + 15000.0 * std::sin(2 * 3.14159265 * 3100.0 * t); });
+    }, { { 137.900e6, "WFM broadcast" } });
+
     // TETRA handsets: one 12.8 ms burst (231 symbols) per 56.67 ms frame, or two slots for data; a base station is
     // on all the time. Bursts on DMR timing (27.5 ms every 60 ms) are not TETRA.
     {
@@ -389,7 +394,15 @@ int main(int argc, char** argv) {
                    10 * std::log10(sigP / std::max(noiseP, 1e-9)), meanHz);
             if (!okWav) { failures++; }
             // Named so File Source tunes to the signal; logged once
-            bool okName = ev[0].file.find("_NFM-voice_3909") != std::string::npos && ev[0].file.find("Hz.wav") != std::string::npos;
+            // The frequency in the name is the measured one (within a few kHz of 390.9 MHz)
+            bool okName = false;
+            {
+                size_t a = ev[0].file.find("_NFM-voice_"), b = ev[0].file.find("Hz.wav");
+                if (a != std::string::npos && b != std::string::npos && b > a + 11) {
+                    double hz = atof(ev[0].file.substr(a + 11, b - a - 11).c_str());
+                    okName = std::abs(hz - 390.9e6) < 3000;
+                }
+            }
             int lines = 0;
             if (FILE* lf = fopen((dir + "/autorecord_log.csv").c_str(), "r")) {
                 char line[512];
@@ -421,6 +434,83 @@ int main(int argc, char** argv) {
             }
             bool ok = size > 44 && (long)hdr == size - 44;
             printf("  %s unclosed recording: header says %u bytes, file holds %ld\n", ok ? "ok  " : "FAIL", hdr, size - 44);
+            if (!ok) { failures++; }
+        }
+        fs::remove_all(dir, ec);
+    }
+
+    // Auto recording after a stop, and the folder limit with a recording open
+    {
+        printf("Auto recording: stops and limits\n");
+        namespace fs = std::filesystem;
+        std::string dir = (fs::temp_directory_path() / "sigid_autorec_test2").string();
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        auto sig = [](uint64_t seen) {
+            sigid::TrackedSignal t;
+            t.id = 1;
+            t.freqHz = 0.0;
+            t.bandwidthHz = 12500;
+            t.lastSeen = seen;
+            t.cls.label = "NFM voice";
+            t.cls.confidence = 0.9f;
+            return std::vector<sigid::TrackedSignal>{ t };
+        };
+        const double rate = 100000.0;
+        std::vector<cf> tone(100000, cf(0.5f, 0.0f)), quiet(20000, cf(0.0f, 0.0f));
+        {
+            // A steady tone, then auto record is stopped (module turned off) and started again on the same frequency
+            AutoRecorder rec;
+            AutoRecConfig c;
+            c.enabled = true;
+            c.types = { "NFM voice" };
+            c.preSec = 1.0;
+            c.folder = dir;
+            rec.setConfig(c);
+            rec.push(tone.data(), tone.size(), rate, 0.0);
+            rec.stop();
+            rec.push(quiet.data(), quiet.size(), rate, 0.0);
+            rec.onPass(sig(1), 1, 10.0, (std::time_t)1765800000);
+            rec.stop();
+            auto ev = rec.events();
+            float peak = 0;
+            if (!ev.empty()) {
+                if (FILE* f = fopen(ev[0].file.c_str(), "rb")) {
+                    fseek(f, 44, SEEK_SET);
+                    int16_t b[4096];
+                    size_t got;
+                    while ((got = fread(b, 2, 4096, f)) > 0) {
+                        for (size_t k = 0; k < got; k++) { peak = std::max(peak, std::abs((float)b[k])); }
+                    }
+                    fclose(f);
+                }
+            }
+            bool ok = ev.size() == 1 && peak < 100;
+            printf("  %s after a stop the pre-roll holds only new samples (peak %.0f, tone would be ~16000)\n", ok ? "ok  " : "FAIL", peak);
+            if (!ok) { failures++; }
+        }
+        fs::remove_all(dir, ec);
+        {
+            // Limit 0.05 MB; one channel at 25 kS/s fills it in half a second
+            AutoRecorder rec;
+            AutoRecConfig c;
+            c.enabled = true;
+            c.types = { "NFM voice" };
+            c.preSec = 0.1;
+            c.maxFolderMB = 0.05;
+            c.folder = dir;
+            rec.setConfig(c);
+            rec.push(quiet.data(), quiet.size(), rate, 0.0);
+            rec.onPass(sig(1), 1, 1.0, (std::time_t)1765800000);
+            bool started = !rec.events().empty() && rec.events()[0].active;
+            for (int p = 2; p <= 6; p++) {
+                rec.push(tone.data(), tone.size(), rate, 0.0);
+                rec.onPass(sig(p), p, 1.0 + p * 0.2, (std::time_t)1765800000 + p);
+            }
+            auto ev = rec.events();
+            bool ok = started && ev.size() == 1 && !ev[0].active && ev[0].seconds < 3.0 && rec.status().find("limit") != std::string::npos;
+            printf("  %s an open recording is stopped at the folder limit (%d made, %.1f s, \"%s\")\n", ok ? "ok  " : "FAIL",
+                   (int)ev.size(), ev.empty() ? 0.0 : ev[0].seconds, rec.status().c_str());
             if (!ok) { failures++; }
         }
         fs::remove_all(dir, ec);

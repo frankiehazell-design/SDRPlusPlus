@@ -47,7 +47,7 @@ static uint8_t testPixel(int apid, int x, int y) {
 
 // Builds a pass: S strips of three channels -> packets -> VCDUs -> frames -> coded soft symbols
 static std::vector<int8_t> buildPass(int strips, const std::vector<int>& apids, int q, double sigma, int channelT, int leadIn,
-                                     bool timestamps = true) {
+                                     bool timestamps = true, int jitterMs = 0, uint32_t startMs = 36000000u) {
     // Packets
     std::vector<uint8_t> stream;
     std::map<int, int> seq;
@@ -71,7 +71,8 @@ static std::vector<int8_t> buildPass(int strips, const std::vector<int>& apids, 
                 p[4] = (uint8_t)(len >> 8);
                 p[5] = (uint8_t)len;
                 // Scan time: one strip every 1.333 s from 10:00 UTC, a few ms apart per channel
-                uint32_t ms = timestamps ? 36000000u + (uint32_t)(s * 1333 + (apid - 64) * 3) : 0xFFFFFFFFu;
+                // jitterMs: every other strip step is that much longer (a clock that does not step evenly)
+                uint32_t ms = timestamps ? startMs + (uint32_t)(s * 1333 + (s / 2) * jitterMs + (apid - 64) * 3) : 0xFFFFFFFFu;
                 p[8] = (uint8_t)(ms >> 24);
                 p[9] = (uint8_t)(ms >> 16);
                 p[10] = (uint8_t)(ms >> 8);
@@ -398,6 +399,68 @@ int main(int argc, char** argv) {
         char m[120];
         snprintf(m, sizeof(m), "picture %d lines (the second copy lands on the same rows)", lines);
         check(lines == 48, m);
+    }
+
+    printf("Two passes 100 minutes apart, without Clear\n");
+    {
+        auto p1 = buildPass(6, { 64, 65, 68 }, 80, 20.0, 0, 2000);
+        auto p2 = buildPass(6, { 64, 65, 68 }, 80, 20.0, 0, 2000, true, 0, 36000000u + 6000000u);
+        Decoder d;
+        d.push(p1.data(), p1.size() / 2);
+        d.push(p2.data(), p2.size() / 2);
+        int lines;
+        auto px = d.channel(64, lines);
+        // The second pass starts 2 blank strips below the first. Either pass may lose its first strip while locking,
+        // so check the last 4 strips (rows of pass 2 ending at row 47) and count the blank rows.
+        double worst = 99;
+        int blankRows = 0;
+        for (int y = 0; y < lines; y++) {
+            bool blank = true;
+            for (int x = 0; x < IMAGE_WIDTH && blank; x++) { blank = px[(size_t)y * IMAGE_WIDTH + x] == 0; }
+            blankRows += blank;
+        }
+        for (int j = 0; j < 32 && lines >= 32; j++) {
+            std::vector<uint8_t> ref(IMAGE_WIDTH);
+            for (int x = 0; x < IMAGE_WIDTH; x++) { ref[x] = testPixel(64, x, 47 - j); }
+            worst = std::min(worst, psnr(ref.data(), &px[(size_t)(lines - 1 - j) * IMAGE_WIDTH], IMAGE_WIDTH));
+        }
+        char m[160];
+        snprintf(m, sizeof(m), "picture %d lines (two passes and a gap), %d blank rows, second pass rows %.1f dB", lines, blankRows, worst);
+        // 16 for the gap, plus up to one strip lost where the first pass breaks off mid-frame
+        check(lines >= 96 && lines <= 112 && blankRows >= 16 && blankRows <= 24 && worst > 30, m);
+    }
+
+    printf("Uneven scan clock\n");
+    {
+        // Every other strip step is 1433 ms instead of 1333 ms: placing from the first packet's time drifts
+        const int strips = 40;
+        auto soft = buildPass(strips, { 64, 65, 68 }, 80, 20.0, 0, 2000, true, 100);
+        Decoder d;
+        d.push(soft.data(), soft.size() / 2);
+        int lines;
+        auto px = d.channel(65, lines);
+        int bad = 0;
+        for (int y = 0; y < lines && lines == strips * 8; y++) {
+            std::vector<uint8_t> ref(IMAGE_WIDTH);
+            for (int x = 0; x < IMAGE_WIDTH; x++) { ref[x] = testPixel(65, x, y); }
+            bad += psnr(ref.data(), &px[(size_t)y * IMAGE_WIDTH], IMAGE_WIDTH) < 30;
+        }
+        char m[120];
+        snprintf(m, sizeof(m), "picture %d lines for %d strips, %d rows wrong", lines, strips, bad);
+        check(lines == strips * 8 && bad == 0, m);
+    }
+
+    printf("Losing the signal\n");
+    {
+        auto soft = buildPass(4, { 64 }, 80, 20.0, 0, 2000);
+        std::normal_distribution<double> g(0.0, 40.0);
+        for (int i = 0; i < 2 * 60 * FRAME_BITS; i++) { soft.push_back((int8_t)std::clamp((int)std::lround(g(rng)), -127, 127)); }
+        Decoder d;
+        d.push(soft.data(), soft.size() / 2);
+        Stats s = d.stats();
+        char m[120];
+        snprintf(m, sizeof(m), "after 60 frames of noise: %s, %llu VCDUs", s.locked ? "still locked" : "searching", (unsigned long long)s.vcdus);
+        check(!s.locked && s.vcdus > 0, m);
     }
 
     printf("Noise only\n");

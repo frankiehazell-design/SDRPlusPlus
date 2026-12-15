@@ -537,9 +537,9 @@ Tests: 1-slot and 2-slot uplinks next to a continuous downlink, three times over
 The identifier can record a signal by itself when a chosen type shows up. Turn on **Record automatically** in its menu and list the types to watch, separated by commas (default: `TETRA uplink, NFM voice, DMR, POCSAG, Radiosonde`). A type matches any label that contains it, ignoring case, so `TETRA` also catches `TETRA uplink`.
 
 - Each recording keeps only that signal's channel. The recorder shifts the signal to 0 Hz, filters it to its own bandwidth and cuts the sample rate down to about twice the bandwidth, with at least 25 kS/s. It writes a 16-bit IQ WAV, so the File Source can play it back, and the frequency is in the name: `sigid_20261215_181200Z_TETRA_uplink_380512500Hz.wav`.
-- It also keeps 2 s from before the signal was spotted, and goes on for 4 s (adjustable) after the signal was last seen. It stops after 5 minutes (adjustable), at 4 recordings at once, and when the folder passes 2000 MB (adjustable).
+- It also keeps 2 s from before the signal was spotted, and goes on for 4 s (adjustable) after the signal was last seen. It stops after 5 minutes (adjustable) and allows 4 recordings at once. At the folder limit (2000 MB, adjustable), recordings in progress count too: they are stopped, and no new ones start. The folder is measured again every minute, so deleting files frees space.
 - The WAV header is rewritten every time data is written, so a recording is still readable if SDR++ crashes or the power goes.
-- Nothing starts while the band scanner is moving the radio. Recordings stop if the centre frequency or sample rate changes.
+- Nothing starts while the band scanner is moving the radio. Recordings stop if the centre frequency or sample rate changes. After auto record or the module is turned off, the pre-roll starts empty again, so a new recording never begins with old audio.
 - Files go in `recordings/signal_identifier` under the SDR++ root. `autorecord_log.csv` there lists every recording: start (UTC), length, frequency, bandwidth, type, confidence and file name. The menu shows the latest six; the one still recording is red.
 - Voice and pager recordings hold other people's communications. In the UK (and many other places), keeping or passing on what you were not meant to receive is an offence, even when receiving it is not. Record types such as radiosondes, satellites and beacons freely; record voice only where you are allowed to.
 
@@ -549,11 +549,11 @@ Tests: a 4-second scene with NFM voice at 390.9 MHz from 1 to 3 s next to a stea
 
 The NOAA satellites that sent APT pictures were switched off in 2025. The Russian Meteor-M N2-3 and N2-4 send digital pictures (LRPT) on 137.900 and 137.100 MHz: QPSK at 72 kBd, about 120 kHz wide.
 
-- The identifier labels a 80–170 kHz linear-modulation signal within 40 kHz of either frequency **Meteor-M LRPT**. With a 72 kBd symbol rate it is 90% sure; without one, 70%. It offers the Meteor demodulator.
-- The Meteor demodulator can now make pictures itself, not just record soft symbols for another program. Under **LRPT images** in its menu: **Decode live** (on by default), **Show image**, the frame-sync state, frame and packet counts, the share of good frames, and the lines received per channel. **Save images** writes each channel as a grey PNG, plus the usual "2-2-1" colour picture: channel 2 as red and green, channel 1 as blue. **Clear** saves anything not yet saved and starts again. A `.s` file recorded earlier can be decoded from its path.
-- The picture window shows the colour picture or any single channel, and follows the newest lines. Unsaved pictures are saved when the module is turned off or closed.
+- The identifier labels a 80–170 kHz signal within 40 kHz of either frequency **Meteor-M LRPT** if its envelope varies like linear modulation (FM and AM-carrier signals are ruled out first). With a 72 kBd symbol rate it is 90% sure. Without one it says **Meteor-M LRPT (likely)** at 55%, below the default auto-record confidence. It offers the Meteor demodulator.
+- The Meteor demodulator can now make pictures itself, not just record soft symbols for another program. Under **LRPT images** in its menu: **Decode live** (on by default), **Show image**, the frame-sync state, frame and packet counts, the share of good frames, and the lines received per channel. **Save images** writes each channel as a grey PNG, plus the usual "2-2-1" colour picture: channel 2 as red and green, channel 1 as blue. **Clear** saves anything not yet saved and starts again. A picture taller than the graphics card allows shows its newest part (the saved files are complete). A `.s` file recorded earlier can be decoded from its path.
+- The picture window shows the colour picture or any single channel, and follows the newest lines. Unsaved pictures are saved when the module is turned off (in the background) or closed.
 
-How it decodes: it finds the frame sync in the coded symbols for all 8 ways a QPSK picture can be rotated or mirrored. Then it runs a Viterbi decoder (rate 1/2, k=7) and removes the scrambling. Reed–Solomon (255,223) fixes up to 16 bad bytes in each of the 4 interleaved codewords. It then reassembles the image packets and decodes the JPEG-like blocks: 8×8, with Meteor's quality table. Each strip of 8 lines is placed from the scan time in the packet. If a satellite sends no usable times, the packet counts place it, and as a last resort the block numbers. So a fade costs only the strips it hit, and the rest of the picture stays lined up across channels.
+How it decodes: it finds the frame sync in the coded symbols for all 8 ways a QPSK picture can be rotated or mirrored. Then it runs a Viterbi decoder (rate 1/2, k=7) and removes the scrambling. Reed–Solomon (255,223) fixes up to 16 bad bytes in each of the 4 interleaved codewords. It then reassembles the image packets and decodes the JPEG-like blocks: 8×8, with Meteor's quality table. Each strip of 8 lines is placed from the scan time in the packet, one step at a time from the strip before, so an uneven satellite clock doesn't make it drift. A jump of more than 5 minutes (the next pass, if you don't press Clear) starts a new section 2 blank strips below the last. If a satellite sends no usable times, the packet counts place it, and as a last resort the block numbers. So a fade costs only the strips it hit, and the rest of the picture stays lined up across channels.
 
 Tests (`decoder_modules/meteor_demodulator/test/lrpt_test.cpp`, all synthetic):
 - The scrambler sequence matches CCSDS.
@@ -564,6 +564,9 @@ Tests (`decoder_modules/meteor_demodulator/test/lrpt_test.cpp`, all synthetic):
 - Dropping a symbol mid-pass loses one frame, not the lock.
 - A fade wiping out 1.5 frames leaves every other block in place, with and without scan times.
 - A looping recording overlays itself instead of stacking.
+- Two passes 100 minutes apart stack with a 2-strip gap, not 4500 strips of black.
+- With strip steps alternating between 1333 and 1433 ms, all 40 strips land in the right place.
+- After the signal goes, 60 frames of noise end the lock, so the decoder searches again.
 - 400 000 symbols of pure noise give no frames.
 - In SDR++: a modulated test pass played through the File Source at 137.9 MHz locked and drew the picture in the right place.
 - **Not yet tried on a real satellite pass.**

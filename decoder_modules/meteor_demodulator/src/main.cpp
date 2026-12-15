@@ -108,6 +108,8 @@ public:
         gui::waterfall.onFFTRedraw.unbindHandler(&fftRedrawHandler);
         if (fileThread.joinable()) { fileThread.join(); }
         autoSave();
+        joinSave();
+        if (texture) { glDeleteTextures(1, &texture); }
     }
 
     void postInit() {}
@@ -137,7 +139,8 @@ public:
 
         sigpath::vfoManager.deleteVFO(vfo);
         enabled = false;
-        autoSave();
+        // Writing a whole pass's PNGs takes a moment: not on the GUI thread
+        autoSave(true);
     }
 
     bool isEnabled() {
@@ -234,7 +237,10 @@ private:
         ImGui::SameLine();
         if (ImGui::Button(CONCAT("Clear##meteor_clear_", name), ImVec2(half, 0))) {
             autoSave();
-            lrptDec.reset();
+            {
+                std::lock_guard<std::mutex> lck(decMtx);
+                lrptDec.reset();
+            }
             savedLines = 0;
             imgDirty = true;
         }
@@ -253,17 +259,31 @@ private:
         return m;
     }
 
-    void saveImages() {
+    // async: write the files on a thread of their own (joined before the next save, a reset or the module's end)
+    void saveImages(bool async = false) {
+        joinSave();
         std::string dir = folderSelect.pathIsValid() ? folderSelect.expandString(folderSelect.path) : (std::string)core::args["root"] + "/recordings";
-        auto files = lrptDec.saveAll(genFileName(dir + "/meteor_lrpt", ""));
+        std::string prefix = genFileName(dir + "/meteor_lrpt", "");
         savedLines = totalLines();
-        setStatus(files.empty() ? "Nothing to save yet." : "Saved " + std::to_string(files.size()) + " images to " + dir);
-        for (auto& f : files) { flog::info("Meteor LRPT: saved {}", f); }
+        auto job = [this, dir, prefix]() {
+            auto files = lrptDec.saveAll(prefix);
+            setStatus(files.empty() ? "Nothing to save yet." : "Saved " + std::to_string(files.size()) + " images to " + dir);
+            for (auto& f : files) { flog::info("Meteor LRPT: saved {}", f); }
+        };
+        if (async) {
+            setStatus("Saving images...");
+            saveThread = std::thread(job);
+        }
+        else { job(); }
+    }
+
+    void joinSave() {
+        if (saveThread.joinable()) { saveThread.join(); }
     }
 
     // Images not saved yet are saved when the module is turned off, cleared or closed
-    void autoSave() {
-        if (totalLines() > savedLines) { saveImages(); }
+    void autoSave(bool async = false) {
+        if (totalLines() > savedLines) { saveImages(async); }
     }
 
     void startFileDecode() {
@@ -271,9 +291,13 @@ private:
         if (fileThread.joinable()) { fileThread.join(); }
         std::string path = sFile;
         autoSave();
-        lrptDec.reset();
+        {
+            // Under decMtx, so no live block is pushed between the reset and the file's own symbols
+            std::lock_guard<std::mutex> lck(decMtx);
+            fileBusy = true;
+            lrptDec.reset();
+        }
         savedLines = 0;
-        fileBusy = true;
         setStatus("Decoding " + path);
         fileThread = std::thread([this, path]() {
             FILE* f = fopen(path.c_str(), "rb");
@@ -355,15 +379,23 @@ private:
                 rgba[4 * i + 3] = 255;
             }
         }
-        texH = lines;
         texW = lrpt::IMAGE_WIDTH;
+        // A picture taller than the GPU allows shows its newest part
+        GLint maxTex = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
+        size_t skip = 0;
+        if (maxTex > 0 && lines > maxTex) {
+            skip = (size_t)(lines - maxTex) * texW * 4;
+            lines = maxTex;
+        }
+        texH = lines;
         if (lines == 0) { return; }
         if (!texture) { glGenTextures(1, &texture); }
         glBindTexture(GL_TEXTURE_2D, texture);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texW, texH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texW, texH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data() + skip);
     }
 
     static void symSinkHandler(dsp::complex_t* data, int count, void* ctx) {
@@ -376,13 +408,16 @@ private:
 
     static void sinkHandler(dsp::complex_t* data, int count, void* ctx) {
         MeteorDemodulatorModule* _this = (MeteorDemodulatorModule*)ctx;
-        if (_this->liveDecode && !_this->fileBusy) {
-            int n = (std::min)(count, (int)_this->decBuf.size() / 2);
-            for (int i = 0; i < n; i++) {
-                _this->decBuf[2 * i] = (int8_t)std::clamp<int>(data[i].re * 84.0f, -127, 127);
-                _this->decBuf[2 * i + 1] = (int8_t)std::clamp<int>(data[i].im * 84.0f, -127, 127);
+        if (_this->liveDecode) {
+            std::lock_guard<std::mutex> dlck(_this->decMtx);
+            if (!_this->fileBusy) {
+                int n = (std::min)(count, (int)_this->decBuf.size() / 2);
+                for (int i = 0; i < n; i++) {
+                    _this->decBuf[2 * i] = (int8_t)std::clamp<int>(data[i].re * 84.0f, -127, 127);
+                    _this->decBuf[2 * i + 1] = (int8_t)std::clamp<int>(data[i].im * 84.0f, -127, 127);
+                }
+                _this->lrptDec.push(_this->decBuf.data(), n);
             }
-            _this->lrptDec.push(_this->decBuf.data(), n);
         }
         std::lock_guard<std::mutex> lck(_this->recMtx);
         if (!_this->recording) { return; }
@@ -472,6 +507,8 @@ private:
     std::atomic<bool> fileBusy{ false };
     std::atomic<bool> imgDirty{ false };
     std::thread fileThread;
+    std::thread saveThread;
+    std::mutex decMtx;   // live pushes vs switching the decoder over to a file
     GLuint texture = 0;
     int texW = 0, texH = 0;
     uint64_t texPackets = 0;

@@ -176,7 +176,10 @@ namespace sigid {
             bool folderChanged = c.folder != cfg_.folder;
             cfg_ = c;
             if (folderChanged) { folderBytes_ = folderSize(c.folder); }
-            if (!c.enabled) { stopAll(); }
+            if (!c.enabled) {
+                stopAll();
+                forgetStream();
+            }
         }
         AutoRecConfig config() {
             std::lock_guard<std::mutex> lck(mtx_);
@@ -206,7 +209,22 @@ namespace sigid {
         // Worker: after each analysis pass. nowSec is a steady clock; wall is the time for file names and the log.
         // While scanning (the source keeps retuning) nothing new starts.
         void onPass(const std::vector<TrackedSignal>& sigs, uint64_t pass, double nowSec, std::time_t wall, bool scanning = false) {
+            // Measure the folder again now and then (files may have been deleted), outside the lock: the IQ thread
+            // must not wait on the disk
+            std::string folder;
+            bool rescan;
+            {
+                std::lock_guard<std::mutex> lck(mtx_);
+                folder = cfg_.folder;
+                rescan = cfg_.enabled && nowSec - lastScan_ >= RESCAN_SEC;
+                if (rescan) { lastScan_ = nowSec; }
+            }
+            double scanned = rescan ? folderSize(folder) : -1.0;
             std::lock_guard<std::mutex> lck(mtx_);
+            if (scanned >= 0.0 && folder == cfg_.folder) {
+                // What is on disk includes the recordings still open: keep those apart (they count via activeBytes)
+                folderBytes_ = std::max(0.0, scanned - activeBytes());
+            }
             if (!cfg_.enabled || fs_ <= 0.0) { return; }
             for (auto& a : active_) {
                 for (const auto& s : sigs) {
@@ -222,6 +240,11 @@ namespace sigid {
                 }
                 else { i++; }
             }
+            // The folder limit counts recordings in progress too: at the limit, stop them
+            if (!active_.empty() && (folderBytes_ + activeBytes()) / 1e6 >= cfg_.maxFolderMB) {
+                stopAll();
+                status_ = "Folder size limit reached: stopped recording";
+            }
             if (scanning) { return; }
             for (const auto& s : sigs) {
                 if (s.lastSeen != pass || s.cls.confidence < cfg_.minConfidence || !labelMatches(s.cls.label, cfg_.types)) { continue; }
@@ -231,7 +254,7 @@ namespace sigid {
                 }
                 if (busy) { continue; }
                 if ((int)active_.size() >= cfg_.maxActive) { status_ = "Too many at once: skipped " + s.cls.label; continue; }
-                if (folderBytes_ / 1e6 >= cfg_.maxFolderMB) { status_ = "Folder size limit reached: not recording"; continue; }
+                if ((folderBytes_ + activeBytes()) / 1e6 >= cfg_.maxFolderMB) { status_ = "Folder size limit reached: not recording"; continue; }
                 start(s, nowSec, wall);
             }
         }
@@ -258,11 +281,12 @@ namespace sigid {
         }
         double folderMB() {
             std::lock_guard<std::mutex> lck(mtx_);
-            return folderBytes_ / 1e6;
+            return (folderBytes_ + activeBytes()) / 1e6;
         }
         void stop() {
             std::lock_guard<std::mutex> lck(mtx_);
             stopAll();
+            forgetStream();
         }
 
     private:
@@ -344,6 +368,20 @@ namespace sigid {
             active_.clear();
         }
 
+        // After a stop the samples in the pre-roll are old: start afresh with the next block
+        void forgetStream() {
+            ring_.clear();
+            ringPos_ = ringFill_ = 0;
+            fs_ = 0.0;
+            centre_ = 0.0;
+        }
+
+        double activeBytes() const {
+            double b = 0.0;
+            for (const auto& a : active_) { b += (double)a.rec->bytes(); }
+            return b;
+        }
+
         void appendLog(const RecEvent& e) {
             if (cfg_.folder.empty()) { return; }
             std::string path = cfg_.folder + "/autorecord_log.csv";
@@ -374,7 +412,9 @@ namespace sigid {
         std::vector<Active> active_;
         std::vector<RecEvent> done_;
         std::string status_;
-        double folderBytes_ = 0.0;
+        double folderBytes_ = 0.0;   // finished recordings and other files in the folder
+        double lastScan_ = -1e9;
+        static constexpr double RESCAN_SEC = 60.0;
     };
 
 }

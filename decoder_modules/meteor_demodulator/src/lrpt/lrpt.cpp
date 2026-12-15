@@ -588,6 +588,11 @@ namespace lrpt {
         badRun_ = 0;
         vc_.clear();
         pk_.clear();
+        layout_.clear();
+        layoutN_ = 0;
+        lines_.clear();
+        linesN_ = 0;
+        layoutStrips_ = 0;
     }
 
     // Sync word correlation for frame start `pos` (symbol of the sync word's first bit) under transform t,
@@ -660,7 +665,9 @@ namespace lrpt {
                 }
             }
             frameStart_ = at;
-            decodeFrame(frameStart_, (double)best / bestMag >= 0.3);
+            // 0.5 as in search(): noise alone tops 0.3 on about 1 frame in 4 (best of 17 offsets), which kept a lost
+            // lock from ever letting go
+            decodeFrame(frameStart_, (double)best / bestMag >= 0.5);
             frameStart_ += FRAME_BITS;
             if (badRun_ >= 4) {
                 // Lost it: search again from here
@@ -812,7 +819,17 @@ namespace lrpt {
         if (k.got > 0) { pk_.push_back(k); }
     }
 
+    // The layout only changes when packets arrive: keep the last one (the menu asks for it every frame)
     std::vector<int> Decoder::place(int& strips) {
+        if (layoutN_ != pk_.size()) {
+            layout_ = placeAll(layoutStrips_);
+            layoutN_ = pk_.size();
+        }
+        strips = layoutStrips_;
+        return layout_;
+    }
+
+    std::vector<int> Decoder::placeAll(int& strips) {
         std::vector<int> s(pk_.size(), 0);
         strips = 0;
         if (pk_.empty()) { return s; }
@@ -832,26 +849,34 @@ namespace lrpt {
         double period = 0;
         if (steps.size() >= 2) {
             std::sort(steps.begin(), steps.end());
-            period = steps[steps.size() / 4];   // lower quartile: single steps, not gaps of several strips
+            period = steps[steps.size() / 2];   // median: single steps (gaps of several strips are the minority)
         }
         if (period > 0) {
-            double t0 = -1;
-            for (const auto& k : pk_) {
-                if (k.t >= 0) {
-                    t0 = k.t;
-                    break;
-                }
-            }
-            // Packets without a time take the strip of the one before them
-            int last = 0, minS = 1 << 30;
+            // Each timed packet moves on from the one before by the time between them, rounded to whole strips, so a
+            // small error in the period does not build up over a pass. A jump of more than GAP_SEC either way (the
+            // next pass, or a file decoded after live data) starts a new section 2 blank strips below the rest.
+            // Going back a little (a recording that loops) lands on the same rows again.
+            const double GAP_SEC = 300.0;
+            double prevT = -1;
+            int last = 0, minS = 0, maxSeen = 0;
             for (size_t i = 0; i < pk_.size(); i++) {
-                if (pk_[i].t >= 0) {
-                    double d = pk_[i].t - t0;
-                    if (d < -43200) { d += 86400; }
-                    last = (int)std::lround(d / period);
+                double t = pk_[i].t;
+                if (t >= 0) {
+                    if (prevT >= 0) {
+                        double d = t - prevT;
+                        if (d < -43200) { d += 86400; }   // midnight
+                        if (d > 43200) { d -= 86400; }
+                        if (std::abs(d) > GAP_SEC) {
+                            // Shift what came before so this section starts below all of it
+                            last = maxSeen + 3;
+                        }
+                        else { last += (int)std::lround(d / period); }
+                    }
+                    prevT = t;
                 }
                 s[i] = last;
                 minS = std::min(minS, last);
+                maxSeen = std::max(maxSeen, last);
             }
             int maxS = 0;
             for (auto& v : s) {
@@ -940,6 +965,7 @@ namespace lrpt {
 
     std::map<int, int> Decoder::channelLines() {
         std::lock_guard<std::mutex> lck(mtx_);
+        if (linesN_ == pk_.size() && linesN_ > 0) { return lines_; }
         int strips;
         auto s = place(strips);
         std::map<int, std::vector<bool>> seen;
@@ -950,6 +976,8 @@ namespace lrpt {
         }
         std::map<int, int> m;
         for (auto& [a, v] : seen) { m[a] = 8 * (int)std::count(v.begin(), v.end(), true); }
+        lines_ = m;
+        linesN_ = pk_.size();
         return m;
     }
 
