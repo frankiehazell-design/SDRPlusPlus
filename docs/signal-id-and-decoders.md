@@ -373,6 +373,55 @@ The band survey found three identifier mistakes, now fixed and covered by tests:
 
 Still open: a short survey dwell (0.6 s a step) misses pagers that transmit every couple of seconds, and a cluster of weak, unclassified signals around 382–385 MHz is unexplained.
 
+### FLEX pager decoding (`pager_decoder`, FLEX protocol)
+
+`pager_decoder/src/flex/flex.cpp` is a FLEX receiver that decodes metadata only: frame headers (cycle, frame, speed) and, for each page, capcode, message type and length in words. Message text is never decoded.
+
+- It handles all four speeds: 1600/3200 bps at 2 levels and 3200/6400 bps at 4 levels.
+- Each frame header and data word is checked with BCH(31,21) plus parity, with soft-decision retries on the least reliable bits.
+- For 2-level frames, the tone frequencies are measured from each frame's own sync.
+- The Signal Identifier opens it with FLEX selected (a new module interface, `PAGER_IFACE_CMD_SET_PROTOCOL`).
+
+Checked on air (UK, 153.025 MHz, 1600 bps 2-level, about 6 dB SNR):
+- The bit order, polarity, frame header and block layout all match: the frame numbers count up by one every 1.875 s, and the cycle matches the clock time.
+- The network only sent idle frames in the recorded minute. In those the transmitter is on for about 300 ms (sync, header and the first 160 ms data block), then off.
+- The decoder reads 25 of the 31 frame headers in the recording, and in SDR++ it shows the same frames.
+
+Test (`test/flex_test.cpp`):
+- 2000 words: 1 and 2 errors are always corrected, and 3 errors are always detected.
+- All four speeds decode every page's capcode, type and length.
+- A simulated network at 3.2 kHz deviation whose transmitter switches off after block 0 gives every page with no false pages down to 5 dB.
+- 60 s of noise gives nothing.
+
+Not verified on air: pages themselves (none were sent during the recording), the faster speeds, and long addresses.
+
+### Scanner: waiting for bursts, and watch mode
+
+A fixed short dwell misses signals that send every few seconds (pagers, DMR beacons, data bursts).
+- The scanner still takes its base passes at each step.
+- It then stays for up to "Wait for bursts" extra passes (default 8) if signals came or went in the last pass, or if a signal seen at that step on an earlier sweep hasn't shown up yet on this visit.
+- In a simulation (a 0.3 s burst every 2 s, a 0.25 s pass, a visit every 15 s), visits catch the pager 42% of the time with the fixed dwell and 100% when waiting for bursts.
+- On air (four sweeps of 144-163 MHz), the 153.025 MHz FLEX network was mapped in 2 of 4 sweeps with the fixed dwell and 3 of 4 when waiting for bursts. The first sweep can't know to wait.
+
+"Watch here" stays on the current view and adds everything that transmits to the band map, for as long as it runs.
+
+### Classifier retrained with real signals
+
+`test/real_features.csv` holds Analyzer measurements of known signals recorded off air:
+- 4 TETRA carriers;
+- a DMR beacon (during its bursts);
+- the FLEX network.
+
+`sigid_train 400 src\sigid\model_weights.h test\real_features.csv` adds the first 70% of each recording to the training set (weighted 5 times) and tests on the rest.
+
+| Held-out real signal | Old model | New model |
+|---|---|---|
+| DMR 4FSK | 4/10 | 9/10 |
+| FLEX 2FSK | 13/14 | 14/14 |
+| TETRA | 92/92 | 92/92 |
+
+Synthetic held-out accuracy is 99.8%, against 99.9% before.
+
 ## Legal note
 
 Spotting and labelling signal types is generally fine. Decoding the **contents** of some services (TETRA in particular, and in some countries ACARS too) can be illegal to listen to, record or pass on without authorisation, depending on the country. Check the rules where you live before using the decoders on live traffic.

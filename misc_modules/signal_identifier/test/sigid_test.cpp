@@ -249,6 +249,69 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Scanner dwell: wait at a step for intermittent signals
+    {
+        printf("Scan dwell for bursts\n");
+        auto sig = [](double f, bool on) {
+            TrackedSignal t;
+            t.freqHz = f;
+            t.bandwidthHz = 10e3;
+            t.activeNow = on;
+            return t;
+        };
+        auto check = [&](bool ok, const char* what) {
+            printf("  %s %s\n", ok ? "ok  " : "FAIL", what);
+            if (!ok) { failures++; }
+        };
+        check(stayLonger(1, 2, 10, 0, 0) && !stayLonger(2, 2, 10, 0, 0) && stayLonger(2, 2, 10, 1, 0) && stayLonger(5, 2, 10, 0, 1) &&
+              !stayLonger(10, 2, 10, 3, 3) && !stayLonger(2, 2, 0, 1, 1), "dwell rule: base, lively, missing, cap");
+        std::vector<TrackedSignal> a = { sig(100e6, true), sig(100.5e6, true) }, b = { sig(100.0002e6, true) };
+        check(activityChange(a, a) == 0 && activityChange(a, b) == 1 && activityChange(b, a) == 1 && activityChange({}, a) == 2,
+              "activity change counts signals that came or went");
+        BandMap m;
+        TrackedSignal p = sig(100.3e6, true);
+        p.cls.label = "FLEX pager";
+        m.add(p, 10.0, 0);
+        bool before = m.missingSince(100e6, 2e6, 20.0) == 1;
+        m.add(p, 21.0, 1);
+        check(before && m.missingSince(100e6, 2e6, 20.0) == 0 && m.missingSince(102e6, 2e6, 20.0) == 0,
+              "a signal from an earlier sweep is missing until it shows up again");
+
+        // Timing simulation: one step of a scan holds a pager that sends a 0.3 s burst every 2 s, and a steady
+        // carrier. Each pass captures 0.25 s; the scan comes back every 15 s. How often does a visit see the pager?
+        auto visits = [&](int extra) {
+            BandMap map;
+            int seen = 0;
+            const int N = 200;
+            std::mt19937 r(5);
+            double phase = std::uniform_real_distribution<double>(0, 2)(r);
+            for (int v = 0; v < N; v++) {
+                double t = v * 15.0 + std::uniform_real_distribution<double>(0, 2)(r);
+                double visitStart = t;
+                std::vector<TrackedSignal> prev;
+                bool got = false;
+                for (int pass = 1;; pass++) {
+                    double t0 = t + (pass - 1) * 0.3, t1 = t0 + 0.25;   // 0.05 s processing between passes
+                    double k = std::floor((t1 - phase) / 2.0);
+                    double bs = phase + 2.0 * k;                       // latest burst start before t1
+                    bool on = bs + 0.3 > t0;
+                    std::vector<TrackedSignal> cur = { sig(100.2e6, true) };
+                    if (on) { cur.push_back(sig(100.3e6, true)); }
+                    int changed = pass > 1 ? activityChange(prev, cur) : 0;
+                    prev = cur;
+                    for (auto& s : cur) { map.add(s, t1, v); }
+                    got = got || on;
+                    if (!stayLonger(pass, 2, 2 + extra, changed, map.missingSince(100e6, 2e6, visitStart))) { break; }
+                }
+                seen += got;
+            }
+            return 100.0 * seen / N;
+        };
+        double fixed = visits(0), adaptive = visits(8);
+        printf("       pager seen on %.0f%% of visits with a fixed 2-pass dwell, %.0f%% when waiting for bursts\n", fixed, adaptive);
+        check(adaptive >= 95.0 && fixed < 60.0, "waiting for bursts catches an intermittent pager on (almost) every visit");
+    }
+
     // Band scan: step across 386-394 MHz in 2 MS/s windows and merge everything into one band map
     {
         printf("Band scan (386-394 MHz)\n");

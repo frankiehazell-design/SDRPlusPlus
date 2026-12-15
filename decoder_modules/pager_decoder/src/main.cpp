@@ -13,6 +13,10 @@
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
+// Other modules (the Signal Identifier) can pick the protocol: callInterface(instance, PAGER_IFACE_CMD_SET_PROTOCOL,
+// &protocol, NULL) with 0 = POCSAG, 1 = FLEX
+#define PAGER_IFACE_CMD_SET_PROTOCOL 0
+
 SDRPP_MOD_INFO{
     /* Name:            */ "pager_decoder",
     /* Description:     */ "POCSAG and Flex Pager Decoder"
@@ -36,19 +40,28 @@ public:
 
         // Define protocols
         protocols.define("POCSAG", PROTOCOL_POCSAG);
-        //protocols.define("FLEX", PROTOCOL_FLEX);
+        protocols.define("FLEX", PROTOCOL_FLEX);
 
         // Initialize VFO with default values
         vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, 0, 12500, 24000, 12500, 12500, true);
         vfo->setSnapInterval(1);
 
-        // Select the protocol
-        selectProtocol(PROTOCOL_POCSAG);
+        // Select the protocol (the last one used by this instance)
+        Protocol start = PROTOCOL_POCSAG;
+        config.acquire();
+        if (config.conf.contains(name) && config.conf[name].contains("protocol")) {
+            std::string p = config.conf[name]["protocol"];
+            if (protocols.keyExists(p)) { start = protocols.value(protocols.keyId(p)); }
+        }
+        config.release();
+        selectProtocol(start);
 
         gui::menu.registerEntry(name, menuHandler, this, this);
+        core::modComManager.registerInterface("pager_decoder", name, moduleInterfaceHandler, this);
     }
 
     ~PagerDecoderModule() {
+        core::modComManager.unregisterInterface(name);
         gui::menu.removeEntry(name);
         // Stop DSP
         if (enabled) {
@@ -111,9 +124,22 @@ public:
 
         // Save selected protocol
         proto = newProto;
+        protoId = protocols.valueId(newProto);
+        config.acquire();
+        config.conf[name]["protocol"] = protocols.key(protoId);
+        config.release(true);
     }
 
 private:
+    static void moduleInterfaceHandler(int code, void* in, void* out, void* ctx) {
+        PagerDecoderModule* _this = (PagerDecoderModule*)ctx;
+        if (code == PAGER_IFACE_CMD_SET_PROTOCOL && in) {
+            int p = *(int*)in;
+            if (p == 0) { _this->selectProtocol(PROTOCOL_POCSAG); }
+            else if (p == 1) { _this->selectProtocol(PROTOCOL_FLEX); }
+        }
+    }
+
     static void menuHandler(void* ctx) {
         PagerDecoderModule* _this = (PagerDecoderModule*)ctx;
 

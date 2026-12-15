@@ -29,6 +29,9 @@ namespace sigid {
                      double usable = 0.8);
         void add(const TrackedSignal& s, double now, int sweep);
         const std::vector<MapEntry>& entries() const { return list; }
+        // Entries inside the window's usable part that were seen before visitStart (an earlier visit) but not
+        // since: intermittent signals the scanner can wait for
+        int missingSince(double centreHz, double sampleRate, double visitStart, double usable = 0.8) const;
         void clear() { list.clear(); }
         bool writeCsv(const std::string& path) const;
 
@@ -36,6 +39,16 @@ namespace sigid {
         std::vector<MapEntry> list;   // sorted by frequency
         int nextId = 1;
     };
+
+    // How many signals came or went between two passes over the same window (frequencies of the active
+    // signals in each pass; a signal counts as the same one within max(3 kHz, half its bandwidth))
+    int activityChange(const std::vector<TrackedSignal>& before, const std::vector<TrackedSignal>& after);
+
+    // Dwell rule for scanning: always take basePasses at a window; then keep going, up to maxPasses, while
+    // the window is lively (signals came or went in the last pass) or a signal seen there on an earlier
+    // sweep has not shown up yet on this visit. Pagers, trunked control bursts and DMR beacons transmit
+    // every few seconds; a fixed short dwell misses them.
+    bool stayLonger(int passesHere, int basePasses, int maxPasses, int changedLastPass, int missing);
 
     // Short family name for colouring and filtering ("voice", "digital", "decoder", "carrier", "unknown")
     std::string signalGroup(const Classification& c);

@@ -76,7 +76,7 @@ namespace sigid {
             if (near(rs, 4800)) { return make("DMR / P25", "4FSK " + base, 0.75f, "dmr_decoder"); }
             if (near(rs, 2400)) { return make("dPMR / NXDN", "4FSK " + base, 0.65f, "dmr_decoder"); }
             if (near(rs, 3600)) { return make("YSF / System Fusion", "4FSK " + base, 0.5f); }
-            if (near(rs, 1600) && bw < 20000.0) { return make("FLEX pager", "4FSK " + base, 0.55f); }
+            if (near(rs, 1600) && bw < 20000.0) { return make("FLEX pager", "4FSK " + base, 0.55f, "pager_decoder"); }
             return make("4FSK digital", "4FSK " + base, 0.4f);
         }
         if (near(rs, 9600)) { return make("2FSK / GMSK data", base, 0.5f); }
@@ -87,7 +87,7 @@ namespace sigid {
             return make("POCSAG pager", "2FSK " + base, 0.75f, "pager_decoder");
         }
         if ((near(rs, 1600) || near(rs, 3200)) && bw < 20000.0) {
-            return make("FLEX pager", "2FSK " + base, 0.55f);
+            return make("FLEX pager", "2FSK " + base, 0.55f, "pager_decoder");
         }
         return make("FSK digital", "2FSK " + base, 0.4f);
     }

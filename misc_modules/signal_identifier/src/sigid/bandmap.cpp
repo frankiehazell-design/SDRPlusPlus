@@ -93,6 +93,43 @@ namespace sigid {
         std::sort(list.begin(), list.end(), [](const MapEntry& a, const MapEntry& b) { return a.freqHz < b.freqHz; });
     }
 
+    int BandMap::missingSince(double centreHz, double sampleRate, double visitStart, double usable) const {
+        double half = sampleRate * usable / 2.0;
+        int n = 0;
+        for (const auto& e : list) {
+            if (std::abs(e.freqHz - centreHz) > half) { continue; }
+            // Not the DC-spike zone, which addPass never fills on this visit
+            if (std::abs(e.freqHz - centreHz) < std::max(3000.0, e.bandwidthHz / 2.0 + 2000.0)) { continue; }
+            if (e.lastSeen < visitStart) { n++; }
+        }
+        return n;
+    }
+
+    int activityChange(const std::vector<TrackedSignal>& before, const std::vector<TrackedSignal>& after) {
+        auto unmatched = [](const std::vector<TrackedSignal>& a, const std::vector<TrackedSignal>& b) {
+            int n = 0;
+            for (const auto& s : a) {
+                if (!s.activeNow) { continue; }
+                bool found = false;
+                for (const auto& t : b) {
+                    if (t.activeNow && std::abs(s.freqHz - t.freqHz) <= std::max(3000.0, 0.5 * std::max(s.bandwidthHz, t.bandwidthHz))) {
+                        found = true;
+                        break;
+                    }
+                }
+                n += !found;
+            }
+            return n;
+        };
+        return unmatched(before, after) + unmatched(after, before);
+    }
+
+    bool stayLonger(int passesHere, int basePasses, int maxPasses, int changedLastPass, int missing) {
+        if (passesHere < basePasses) { return true; }
+        if (passesHere >= std::max(basePasses, maxPasses)) { return false; }
+        return changedLastPass > 0 || missing > 0;
+    }
+
     bool BandMap::writeCsv(const std::string& path) const {
         FILE* f = fopen(path.c_str(), "w");
         if (!f) { return false; }

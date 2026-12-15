@@ -52,6 +52,7 @@ public:
         if (c.contains("scanStartMHz")) { scanStartMHz = c["scanStartMHz"]; }
         if (c.contains("scanStopMHz")) { scanStopMHz = c["scanStopMHz"]; }
         if (c.contains("dwellPasses")) { dwellPasses = c["dwellPasses"]; }
+        if (c.contains("extraPasses")) { extraPasses = c["extraPasses"]; }
         if (c.contains("showMap")) { showMap = c["showMap"]; }
         config.release();
         applyAnalyzerConfig();
@@ -181,10 +182,32 @@ private:
     void scanStep(double fs, double center) {
         std::lock_guard<std::mutex> lck(mapMtx);
         if (!scanning || tunePending) { return; }
+        if (watching && std::abs(center - scanCentre) > 1000.0) {
+            // The user moved the view while watching: watch the new window
+            scanCentre = center;
+            passesHere = 0;
+            prevPass.clear();
+        }
         if (std::abs(center - scanCentre) > 1000.0) { return; }   // not (yet) at the step we asked for
+        // Signals active in this window now, compared with the previous pass here: did any come or go?
+        std::vector<sigid::TrackedSignal> cur;
+        for (const auto& s : analyzer.signals()) {
+            if (s.activeNow && std::abs(s.freqHz - center) <= fs * 0.4) { cur.push_back(s); }
+        }
+        int changed = passesHere > 0 ? sigid::activityChange(prevPass, cur) : 0;
+        prevPass.swap(cur);
         bandMap.addPass(analyzer.signals(), center, fs, nowSec(), sweep);
-        if (++passesHere < dwellPasses) { return; }
+        passesHere++;
+        if (watching) { return; }   // watch mode: stay on this window and keep adding to the map
+        int missing = bandMap.missingSince(center, fs, visitStart);
+        if (sigid::stayLonger(passesHere, dwellPasses, dwellPasses + extraPasses, changed, missing)) {
+            if (passesHere > dwellPasses) { extendedNow = true; }
+            return;
+        }
         passesHere = 0;
+        extendedNow = false;
+        prevPass.clear();
+        visitStart = nowSec();
         auto centres = sigid::scanCentres(scanStartMHz * 1e6, scanStopMHz * 1e6, fs, 0.8, sweep);
         if (centres.empty()) { return; }
         stepIdx++;
@@ -223,9 +246,39 @@ private:
             scanCentre = centres[0];
             scanSteps = (int)centres.size();
             tunePending = false;
+            watching = false;
+            extendedNow = false;
+            prevPass.clear();
+            visitStart = nowSec();
             settle = 1;
             scanning = true;
             tuner::centerTuning("", centres[0]);
+        }
+        if (!showMap) {
+            showMap = true;
+            saveSetting("showMap", true);
+        }
+    }
+
+    // GUI thread: stay on the current window and keep adding everything seen to the band map, for as long as
+    // it takes intermittent signals (pagers, beacons, data bursts) to show up
+    void startWatch() {
+        double fs = sigpath::iqFrontEnd.getEffectiveSamplerate();
+        if (fs <= 0) { return; }
+        {
+            std::lock_guard<std::mutex> lck(mapMtx);
+            scanCentre = gui::waterfall.getCenterFrequency();
+            stepIdx = 0;
+            scanSteps = 1;
+            passesHere = 0;
+            tunePending = false;
+            watching = true;
+            extendedNow = false;
+            prevPass.clear();
+            visitStart = nowSec();
+            watchStart = visitStart;
+            settle = 1;
+            scanning = true;
         }
         if (!showMap) {
             showMap = true;
@@ -237,6 +290,7 @@ private:
     void stopScan() {
         std::lock_guard<std::mutex> lck(mapMtx);
         scanning = false;
+        watching = false;
         tunePending = false;
     }
 
@@ -341,6 +395,12 @@ private:
             core::moduleManager.postInit(inst);
         }
         if (!core::moduleManager.instanceEnabled(inst)) { core::moduleManager.enableInstance(inst); }
+        // The pager decoder handles POCSAG and FLEX: pick the one the identifier saw
+        if (module == "pager_decoder" && core::modComManager.interfaceExists(inst)) {
+            const int PAGER_IFACE_CMD_SET_PROTOCOL = 0;
+            int proto = s.cls.label.find("FLEX") != std::string::npos ? 1 : 0;
+            core::modComManager.callInterface(inst, PAGER_IFACE_CMD_SET_PROTOCOL, &proto, NULL);
+        }
         tuner::tune(tuner::TUNER_MODE_NORMAL, inst, s.freqHz);
     }
 
@@ -435,6 +495,7 @@ private:
         // Only this (GUI) thread writes them, so reading them here without the lock is safe.
         double lo = _this->scanStartMHz, hi = _this->scanStopMHz;
         int dwell = _this->dwellPasses;
+        int extra = _this->extraPasses;
         ImGui::LeftLabel("From (MHz)");
         ImGui::FillWidth();
         if (ImGui::InputDouble(CONCAT("##sigid_scan_lo_", _this->name), &lo, 1.0, 10.0, "%.3f")) {
@@ -454,6 +515,19 @@ private:
             }
             _this->saveSetting("dwellPasses", dwell);
         }
+        ImGui::LeftLabel("Wait for bursts");
+        ImGui::FillWidth();
+        if (ImGui::SliderInt(CONCAT("##sigid_extra_", _this->name), &extra, 0, 30, "up to %d more passes")) {
+            {
+                std::lock_guard<std::mutex> lck(_this->mapMtx);
+                _this->extraPasses = extra;
+            }
+            _this->saveSetting("extraPasses", extra);
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Stay longer at a step while signals come and go, or until a signal seen there\n"
+                              "on an earlier sweep shows up again (pagers and beacons send every few seconds).");
+        }
         struct Preset { const char* name; double lo, hi; };
         static const Preset presets[] = {
             { "FM broadcast", 87.5, 108.0 }, { "Airband", 118.0, 137.0 }, { "VHF 2 m and marine", 144.0, 163.0 },
@@ -468,13 +542,27 @@ private:
             ImGui::EndCombo();
         }
         if (!_this->scanning) {
-            if (ImGui::Button(CONCAT("Start scan##sigid_scan_", _this->name), ImVec2(menuWidth, 0))) { _this->startScan(); }
+            float half = (menuWidth - ImGui::GetStyle().ItemSpacing.x) / 2.0f;
+            if (ImGui::Button(CONCAT("Start scan##sigid_scan_", _this->name), ImVec2(half, 0))) { _this->startScan(); }
+            ImGui::SameLine();
+            if (ImGui::Button(CONCAT("Watch here##sigid_watch_", _this->name), ImVec2(half, 0))) { _this->startWatch(); }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Stay on the current view and map everything that transmits, however rarely.");
+            }
         }
         else {
-            if (ImGui::Button(CONCAT("Stop scan##sigid_scan_", _this->name), ImVec2(menuWidth, 0))) { _this->stopScan(); }
+            bool w = _this->watching;
+            if (ImGui::Button(w ? CONCAT("Stop watching##sigid_scan_", _this->name) : CONCAT("Stop scan##sigid_scan_", _this->name), ImVec2(menuWidth, 0))) {
+                _this->stopScan();
+            }
             std::lock_guard<std::mutex> lck(_this->mapMtx);
-            ImGui::Text("Sweep %d, step %d of %d", _this->sweep + 1, _this->stepIdx + 1, _this->scanSteps);
-            ImGui::Text("At %.3f MHz", _this->scanCentre / 1e6);
+            if (_this->watching) {
+                ImGui::Text("Watching %.3f MHz for %.0f s", _this->scanCentre / 1e6, nowSec() - _this->watchStart);
+            }
+            else {
+                ImGui::Text("Sweep %d, step %d of %d", _this->sweep + 1, _this->stepIdx + 1, _this->scanSteps);
+                ImGui::Text("At %.3f MHz%s", _this->scanCentre / 1e6, _this->extendedNow ? " (waiting for bursts)" : "");
+            }
         }
         {
             std::lock_guard<std::mutex> lck(_this->mapMtx);
@@ -800,8 +888,13 @@ private:
     // Guarded by mapMtx (the GUI thread, their only writer, may read them without it)
     double scanStartMHz = 87.5, scanStopMHz = 108.0;
     int dwellPasses = 2;
+    int extraPasses = 8;
     // Guarded by mapMtx
     int stepIdx = 0, passesHere = 0, scanSteps = 0, sweep = 0;
+    std::atomic<bool> watching{ false };   // watch mode: no stepping (written under mapMtx)
+    bool extendedNow = false;     // staying past the base dwell, waiting for bursts
+    double visitStart = 0, watchStart = 0;
+    std::vector<sigid::TrackedSignal> prevPass;   // window-local active signals of the previous pass
     double scanCentre = 0;
     bool tunePending = false;   // the worker asked for a retune to tuneTo; the GUI thread carries it out
     double tuneTo = 0;
