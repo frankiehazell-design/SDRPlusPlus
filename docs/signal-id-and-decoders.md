@@ -532,6 +532,42 @@ A TETRA base station (the downlink) transmits all the time. A handset (the uplin
 
 Tests: 1-slot and 2-slot uplinks next to a continuous downlink, three times over, all labelled correctly. DMR-timed 4FSK bursts and π/4-DQPSK bursts every 60 ms gave no uplink labels in 6 passes. The real downlink recording at 390 MHz still gives TETRA for all its base stations, with no uplinks.
 
+### Automatic recording (`signal_identifier`)
+
+The identifier can record a signal by itself when a chosen type shows up. Turn on **Record automatically** in its menu and list the types to watch, separated by commas (default: `TETRA uplink, NFM voice, DMR, POCSAG, Radiosonde`). A type matches any label that contains it, ignoring case, so `TETRA` also catches `TETRA uplink`.
+
+- Each recording keeps only that signal's channel. The recorder shifts the signal to 0 Hz, filters it to its own bandwidth and cuts the sample rate down to about twice the bandwidth, with at least 25 kS/s. It writes a 16-bit IQ WAV, so the File Source can play it back, and the frequency is in the name: `sigid_20261215_181200Z_TETRA_uplink_380512500Hz.wav`.
+- It also keeps 2 s from before the signal was spotted, and goes on for 4 s (adjustable) after the signal was last seen. It stops after 5 minutes (adjustable), at 4 recordings at once, and when the folder passes 2000 MB (adjustable).
+- The WAV header is rewritten every time data is written, so a recording is still readable if SDR++ crashes or the power goes.
+- Nothing starts while the band scanner is moving the radio. Recordings stop if the centre frequency or sample rate changes.
+- Files go in `recordings/signal_identifier` under the SDR++ root. `autorecord_log.csv` there lists every recording: start (UTC), length, frequency, bandwidth, type, confidence and file name. The menu shows the latest six; the one still recording is red.
+- Voice and pager recordings hold other people's communications. In the UK (and many other places), keeping or passing on what you were not meant to receive is an offence, even when receiving it is not. Record types such as radiosondes, satellites and beacons freely; record voice only where you are allowed to.
+
+Tests: a 4-second scene with NFM voice at 390.9 MHz from 1 to 3 s next to a steady carrier. Exactly one recording of 3.5 s, at 25 kS/s, with the voice 33 dB above the quiet pre-roll and centred within 8 Hz. The log line and file name are correct, and a recording that was never closed still has a header that matches its data. In SDR++, a TETRA test scene played through the File Source gave 9 recordings. Each uplink recording was identified again as **TETRA uplink** when played back.
+
+### Meteor-M weather pictures (`meteor_demodulator` + `signal_identifier`)
+
+The NOAA satellites that sent APT pictures were switched off in 2025. The Russian Meteor-M N2-3 and N2-4 send digital pictures (LRPT) on 137.900 and 137.100 MHz: QPSK at 72 kBd, about 120 kHz wide.
+
+- The identifier labels a 80–170 kHz linear-modulation signal within 40 kHz of either frequency **Meteor-M LRPT**. With a 72 kBd symbol rate it is 90% sure; without one, 70%. It offers the Meteor demodulator.
+- The Meteor demodulator can now make pictures itself, not just record soft symbols for another program. Under **LRPT images** in its menu: **Decode live** (on by default), **Show image**, the frame-sync state, frame and packet counts, the share of good frames, and the lines received per channel. **Save images** writes each channel as a grey PNG, plus the usual "2-2-1" colour picture: channel 2 as red and green, channel 1 as blue. **Clear** saves anything not yet saved and starts again. A `.s` file recorded earlier can be decoded from its path.
+- The picture window shows the colour picture or any single channel, and follows the newest lines. Unsaved pictures are saved when the module is turned off or closed.
+
+How it decodes: it finds the frame sync in the coded symbols for all 8 ways a QPSK picture can be rotated or mirrored. Then it runs a Viterbi decoder (rate 1/2, k=7) and removes the scrambling. Reed–Solomon (255,223) fixes up to 16 bad bytes in each of the 4 interleaved codewords. It then reassembles the image packets and decodes the JPEG-like blocks: 8×8, with Meteor's quality table. Each strip of 8 lines is placed from the scan time in the packet. If a satellite sends no usable times, the packet counts place it, and as a last resort the block numbers. So a fade costs only the strips it hit, and the rest of the picture stays lined up across channels.
+
+Tests (`decoder_modules/meteor_demodulator/test/lrpt_test.cpp`, all synthetic):
+- The scrambler sequence matches CCSDS.
+- Viterbi leaves no errors from 4.3% raw symbol errors.
+- Reed–Solomon fixes 16 bad bytes in a codeword and reports 17 as uncorrectable.
+- The block coder gives 52 dB PSNR at quality 80.
+- Whole passes decode at 49 dB for three different rotation/mirror cases.
+- Dropping a symbol mid-pass loses one frame, not the lock.
+- A fade wiping out 1.5 frames leaves every other block in place, with and without scan times.
+- A looping recording overlays itself instead of stacking.
+- 400 000 symbols of pure noise give no frames.
+- In SDR++: a modulated test pass played through the File Source at 137.9 MHz locked and drew the picture in the right place.
+- **Not yet tried on a real satellite pass.**
+
 ### FM broadcast: why the band looked empty
 
 At full gain the dongle clipped 5–10% of its samples at 89–107 MHz, yet only two weak stations showed (90.9 and 93.1 MHz). The noise is impulsive and repeats at 100 Hz, twice the mains frequency, and falls away with frequency:

@@ -15,6 +15,11 @@
 #include <gui/widgets/constellation_diagram.h>
 
 #include <fstream>
+#include <thread>
+#include <atomic>
+#include <utils/flog.h>
+#include <utils/opengl_include_code.h>
+#include "lrpt/lrpt.h"
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
@@ -60,7 +65,10 @@ public:
         if (config.conf[name].contains("oqpsk")) {
             oqpsk = config.conf[name]["oqpsk"];
         }
+        if (config.conf[name].contains("liveDecode")) { liveDecode = config.conf[name]["liveDecode"]; }
+        if (config.conf[name].contains("showImage")) { showImage = config.conf[name]["showImage"]; }
         config.release();
+        decBuf.resize(2 * STREAM_BUFFER_SIZE);
 
         vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, 0, INPUT_SAMPLE_RATE, INPUT_SAMPLE_RATE, INPUT_SAMPLE_RATE, INPUT_SAMPLE_RATE, true);
         demod.init(vfo->output, 72000.0f, INPUT_SAMPLE_RATE, 33, 0.6f, 0.1f, 0.005f, brokenModulation, oqpsk, 1e-6, 0.01);
@@ -79,6 +87,9 @@ public:
 
         gui::menu.registerEntry(name, menuHandler, this, this);
         core::modComManager.registerInterface("meteor_demodulator", name, moduleInterfaceHandler, this);
+        fftRedrawHandler.ctx = this;
+        fftRedrawHandler.handler = fftRedraw;
+        gui::waterfall.onFFTRedraw.bindHandler(&fftRedrawHandler);
     }
 
     ~MeteorDemodulatorModule() {
@@ -94,6 +105,9 @@ public:
         sink.stop();
         sigpath::vfoManager.deleteVFO(vfo);
         gui::menu.removeEntry(name);
+        gui::waterfall.onFFTRedraw.unbindHandler(&fftRedrawHandler);
+        if (fileThread.joinable()) { fileThread.join(); }
+        autoSave();
     }
 
     void postInit() {}
@@ -123,6 +137,7 @@ public:
 
         sigpath::vfoManager.deleteVFO(vfo);
         enabled = false;
+        autoSave();
     }
 
     bool isEnabled() {
@@ -179,7 +194,176 @@ private:
 
         if (!_this->folderSelect.pathIsValid() && _this->enabled) { style::endDisabled(); }
 
+        _this->imageMenu(menuWidth);
+
         if (!_this->enabled) { style::endDisabled(); }
+    }
+
+    // ---- LRPT images --------------------------------------------------------
+
+    void imageMenu(float menuWidth) {
+        ImGui::Separator();
+        ImGui::TextUnformatted("LRPT images");
+        if (ImGui::Checkbox(CONCAT("Decode live##meteor_live_", name), &liveDecode)) {
+            config.acquire();
+            config.conf[name]["liveDecode"] = liveDecode;
+            config.release(true);
+        }
+        ImGui::SameLine();
+        if (ImGui::Checkbox(CONCAT("Show image##meteor_show_", name), &showImage)) {
+            config.acquire();
+            config.conf[name]["showImage"] = showImage;
+            config.release(true);
+        }
+        lrpt::Stats st = lrptDec.stats();
+        if (fileBusy) { ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Decoding file..."); }
+        else if (st.locked) { ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.3f, 1.0f), "Frame sync locked"); }
+        else { ImGui::TextDisabled("Searching for frame sync"); }
+        uint64_t cws = st.rsOk + st.rsFailed;
+        ImGui::Text("Frames %llu, good %.0f%%", (unsigned long long)st.frames, cws ? 100.0 * st.rsOk / cws : 0.0);
+        ImGui::Text("Packets %llu", (unsigned long long)st.packets);
+        std::string lines;
+        for (auto& [apid, n] : lrptDec.channelLines()) {
+            char b[32];
+            snprintf(b, sizeof(b), "%sch%d %d", lines.empty() ? "" : ", ", apid - lrpt::FIRST_APID + 1, n);
+            lines += b;
+        }
+        ImGui::TextWrapped("Lines: %s", lines.empty() ? "none yet" : lines.c_str());
+        float half = (menuWidth - ImGui::GetStyle().ItemSpacing.x) / 2.0f;
+        if (ImGui::Button(CONCAT("Save images##meteor_save_", name), ImVec2(half, 0))) { saveImages(); }
+        ImGui::SameLine();
+        if (ImGui::Button(CONCAT("Clear##meteor_clear_", name), ImVec2(half, 0))) {
+            autoSave();
+            lrptDec.reset();
+            savedLines = 0;
+            imgDirty = true;
+        }
+        ImGui::SetNextItemWidth(menuWidth);
+        ImGui::InputTextWithHint(CONCAT("##meteor_sfile_", name), "path to a .s recording", sFile, sizeof(sFile));
+        if (fileBusy) { style::beginDisabled(); }
+        if (ImGui::Button(CONCAT("Decode .s file##meteor_dec_", name), ImVec2(menuWidth, 0))) { startFileDecode(); }
+        if (fileBusy) { style::endDisabled(); }
+        std::string st2 = getStatus();
+        if (!st2.empty()) { ImGui::TextWrapped("%s", st2.c_str()); }
+    }
+
+    int totalLines() {
+        int m = 0;
+        for (auto& [a, n] : lrptDec.channelLines()) { m = (std::max)(m, n); }
+        return m;
+    }
+
+    void saveImages() {
+        std::string dir = folderSelect.pathIsValid() ? folderSelect.expandString(folderSelect.path) : (std::string)core::args["root"] + "/recordings";
+        auto files = lrptDec.saveAll(genFileName(dir + "/meteor_lrpt", ""));
+        savedLines = totalLines();
+        setStatus(files.empty() ? "Nothing to save yet." : "Saved " + std::to_string(files.size()) + " images to " + dir);
+        for (auto& f : files) { flog::info("Meteor LRPT: saved {}", f); }
+    }
+
+    // Images not saved yet are saved when the module is turned off, cleared or closed
+    void autoSave() {
+        if (totalLines() > savedLines) { saveImages(); }
+    }
+
+    void startFileDecode() {
+        if (fileBusy) { return; }
+        if (fileThread.joinable()) { fileThread.join(); }
+        std::string path = sFile;
+        autoSave();
+        lrptDec.reset();
+        savedLines = 0;
+        fileBusy = true;
+        setStatus("Decoding " + path);
+        fileThread = std::thread([this, path]() {
+            FILE* f = fopen(path.c_str(), "rb");
+            if (!f) {
+                setStatus("Could not open " + path);
+                fileBusy = false;
+                return;
+            }
+            std::vector<int8_t> b(2 * 65536);
+            size_t got;
+            while ((got = fread(b.data(), 1, b.size(), f)) >= 2) {
+                lrptDec.push(b.data(), got / 2);
+                imgDirty = true;
+            }
+            fclose(f);
+            lrpt::Stats st = lrptDec.stats();
+            setStatus("Decoded " + std::to_string(st.frames) + " frames, " + std::to_string(totalLines()) + " lines");
+            fileBusy = false;
+        });
+    }
+
+    static void fftRedraw(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
+        MeteorDemodulatorModule* _this = (MeteorDemodulatorModule*)ctx;
+        if (!_this->showImage) { return; }
+        _this->drawImageWindow();
+    }
+
+    void drawImageWindow() {
+        ImGui::SetNextWindowSize(ImVec2(820, 700), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowBgAlpha(1.0f);
+        bool open = true;
+        if (ImGui::Begin(CONCAT("Meteor LRPT##", name), &open)) {
+            const char* views[] = { "Colour (2-2-1)", "Channel 1", "Channel 2", "Channel 3", "Channel 4", "Channel 5", "Channel 6" };
+            ImGui::SetNextItemWidth(200);
+            if (ImGui::Combo(CONCAT("##meteor_view_", name), &view, views, 7)) { imgDirty = true; }
+            // Refresh the picture about once a second while lines arrive
+            auto now = std::chrono::steady_clock::now();
+            if (imgDirty || (lrptDec.stats().packets != texPackets && now - lastTex > std::chrono::seconds(1))) {
+                updateTexture();
+                lastTex = now;
+                imgDirty = false;
+            }
+            if (texH == 0) { ImGui::TextUnformatted("No image lines yet. Tune to a Meteor-M pass, or decode a .s recording from the menu."); }
+            else if (ImGui::BeginChild(CONCAT("##meteor_img_", name), ImVec2(0, 0), false)) {
+                float dw = ImGui::GetContentRegionAvail().x;
+                ImGui::Image((void*)(intptr_t)texture, ImVec2(dw, dw * texH / (float)texW));
+                if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 40) { ImGui::SetScrollHereY(1.0f); }
+                ImGui::EndChild();
+            }
+        }
+        ImGui::End();
+        if (!open) {
+            showImage = false;
+            config.acquire();
+            config.conf[name]["showImage"] = false;
+            config.release(true);
+        }
+    }
+
+    void updateTexture() {
+        texPackets = lrptDec.stats().packets;
+        int lines = 0;
+        std::vector<uint8_t> rgba;
+        if (view == 0) {
+            auto rgb = lrptDec.composite(65, 65, 64, lines);
+            rgba.resize((size_t)lines * lrpt::IMAGE_WIDTH * 4);
+            for (size_t i = 0; i < (size_t)lines * lrpt::IMAGE_WIDTH; i++) {
+                rgba[4 * i] = rgb[3 * i];
+                rgba[4 * i + 1] = rgb[3 * i + 1];
+                rgba[4 * i + 2] = rgb[3 * i + 2];
+                rgba[4 * i + 3] = 255;
+            }
+        }
+        else {
+            auto g = lrptDec.channel(lrpt::FIRST_APID + view - 1, lines);
+            rgba.resize((size_t)lines * lrpt::IMAGE_WIDTH * 4);
+            for (size_t i = 0; i < (size_t)lines * lrpt::IMAGE_WIDTH; i++) {
+                rgba[4 * i] = rgba[4 * i + 1] = rgba[4 * i + 2] = g[i];
+                rgba[4 * i + 3] = 255;
+            }
+        }
+        texH = lines;
+        texW = lrpt::IMAGE_WIDTH;
+        if (lines == 0) { return; }
+        if (!texture) { glGenTextures(1, &texture); }
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texW, texH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
     }
 
     static void symSinkHandler(dsp::complex_t* data, int count, void* ctx) {
@@ -192,6 +376,14 @@ private:
 
     static void sinkHandler(dsp::complex_t* data, int count, void* ctx) {
         MeteorDemodulatorModule* _this = (MeteorDemodulatorModule*)ctx;
+        if (_this->liveDecode && !_this->fileBusy) {
+            int n = (std::min)(count, (int)_this->decBuf.size() / 2);
+            for (int i = 0; i < n; i++) {
+                _this->decBuf[2 * i] = (int8_t)std::clamp<int>(data[i].re * 84.0f, -127, 127);
+                _this->decBuf[2 * i + 1] = (int8_t)std::clamp<int>(data[i].im * 84.0f, -127, 127);
+            }
+            _this->lrptDec.push(_this->decBuf.data(), n);
+        }
         std::lock_guard<std::mutex> lck(_this->recMtx);
         if (!_this->recording) { return; }
         for (int i = 0; i < count; i++) {
@@ -258,6 +450,33 @@ private:
     bool brokenModulation = false;
     bool oqpsk = false;
     int8_t* writeBuffer;
+
+    // LRPT image decoding
+    lrpt::Decoder lrptDec;
+    std::vector<int8_t> decBuf;
+    bool liveDecode = true;
+    bool showImage = true;
+    int view = 0;
+    int savedLines = 0;
+    std::mutex statusMtx;
+    std::string imgStatus;   // guarded by statusMtx
+    void setStatus(const std::string& v) {
+        std::lock_guard<std::mutex> lck(statusMtx);
+        imgStatus = v;
+    }
+    std::string getStatus() {
+        std::lock_guard<std::mutex> lck(statusMtx);
+        return imgStatus;
+    }
+    char sFile[512] = "";
+    std::atomic<bool> fileBusy{ false };
+    std::atomic<bool> imgDirty{ false };
+    std::thread fileThread;
+    GLuint texture = 0;
+    int texW = 0, texH = 0;
+    uint64_t texPackets = 0;
+    std::chrono::steady_clock::time_point lastTex;
+    EventHandler<ImGui::WaterFall::FFTRedrawArgs> fftRedrawHandler;
 };
 
 MOD_EXPORT void _INIT_() {

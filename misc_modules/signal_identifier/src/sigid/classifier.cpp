@@ -112,6 +112,12 @@ namespace sigid {
             else { c = make("Wideband signal", bwS, 0.3f); }
             return c;
         }
+        // Meteor-M LRPT weather pictures: QPSK at 72 kBd, about 120 kHz wide, on 137.1 or 137.9 MHz
+        if ((std::abs(fHz - 137.100e6) < 40e3 || std::abs(fHz - 137.900e6) < 40e3) && bw > 80000.0 && bw < 170000.0) {
+            bool rate = f.symbolRate > 0.0 && near(f.symbolRate, 72000, 0.05);
+            return make("Meteor-M LRPT", "QPSK " + (rate ? fmtRate(f.symbolRate) + ", " : std::string("72 kBd expected, ")) + bwS,
+                        rate ? 0.9f : 0.7f, "meteor_demodulator");
+        }
         // TETRA handset (uplink, or direct mode): one burst per 56.67 ms TDMA frame, 1 to 3 slots of 14.17 ms long,
         // in a 25 kHz channel. DMR's 2-slot bursts (27.5 ms every 60 ms, 12.5 kHz) are told apart by the period.
         if (f.burstCount >= 2 && f.burstPeriodSec > 0.0f && std::abs(f.burstPeriodSec - 0.05667) < 0.0015 && bw > 12000.0 &&
@@ -287,7 +293,7 @@ namespace sigid {
         if (has("POCSAG") || has("FLEX") || has("FSK digital") || has("FSK data")) { return { FAM_FSK2, FAM_GMSK }; }
         if (has("APT") || has("APRS") || has("NFM") || label == "FM") { return { FAM_NFM, FAM_WFM }; }
         if (has("TETRA") || has("pi/4")) { return { FAM_PI4DQPSK }; }
-        if (has("QPSK")) { return { FAM_QPSK }; }
+        if (has("QPSK") || has("LRPT")) { return { FAM_QPSK }; }
         if (has("Linear digital")) { return { FAM_PI4DQPSK, FAM_QPSK }; }
         if (has("SSB")) { return { FAM_SSB }; }
         if (has("ISM")) { return { FAM_OOK, FAM_FSK2, FAM_GMSK }; }

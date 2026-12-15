@@ -19,6 +19,7 @@
 #include "sigid/sigid.h"
 #include "sigid/bandmap.h"
 #include "sigid/marks.h"
+#include "sigid/autorec.h"
 #include <ctime>
 #include <filesystem>
 
@@ -57,8 +58,15 @@ public:
         if (c.contains("extraPasses")) { extraPasses = c["extraPasses"]; }
         if (c.contains("showMap")) { showMap = c["showMap"]; }
         if (c.contains("showBoxes")) { showBoxes = c["showBoxes"]; }
+        if (c.contains("arEnabled")) { arEnabled = c["arEnabled"]; }
+        if (c.contains("arTypes")) { snprintf(arTypes, sizeof(arTypes), "%s", c["arTypes"].get<std::string>().c_str()); }
+        if (c.contains("arMinConf")) { arMinConf = c["arMinConf"]; }
+        if (c.contains("arHang")) { arHang = c["arHang"]; }
+        if (c.contains("arMaxSec")) { arMaxSec = c["arMaxSec"]; }
+        if (c.contains("arMaxMB")) { arMaxMB = c["arMaxMB"]; }
         config.release();
         applyAnalyzerConfig();
+        applyAutoRecConfig();
 
         fftRedrawHandler.ctx = this;
         fftRedrawHandler.handler = fftRedraw;
@@ -109,6 +117,7 @@ public:
 
         sigpath::iqFrontEnd.unbindIQStream(&iqStream);
         sink.stop();
+        autorec.stop();
         enabled = false;
     }
 
@@ -121,6 +130,8 @@ private:
     // when the worker has asked for a snapshot.
     static void iqHandler(dsp::complex_t* data, int count, void* ctx) {
         SignalIdentifierModule* _this = (SignalIdentifierModule*)ctx;
+        _this->autorec.push((const sigid::cf*)data, (size_t)count, sigpath::iqFrontEnd.getEffectiveSamplerate(),
+                            gui::waterfall.getCenterFrequency());
         std::unique_lock<std::mutex> lck(_this->snapMtx, std::try_to_lock);
         if (!lck.owns_lock()) { return; }
         if (_this->snapWanted == 0 || _this->snapReady) { return; }
@@ -177,6 +188,7 @@ private:
                     std::lock_guard<std::mutex> lck(marksMtx);
                     marks.addPass(sigs, analyzer.passCount(), capStart, capEnd, center, (uint64_t)std::max(wfRows.load(), 100) + 50);
                 }
+                autorec.onPass(analyzer.signals(), analyzer.passCount(), nowSec(), std::time(nullptr), scanning);
                 lastPassMs = (float)std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 if (scanning) {
                     if (settle > 0) { settle--; }   // the first capture after a retune may hold old samples
@@ -372,6 +384,94 @@ private:
         analyzer.setConfig(c);
     }
 
+    std::string autoRecFolder() { return std::string(core::args["root"]) + "/recordings/signal_identifier"; }
+
+    void applyAutoRecConfig() {
+        sigid::AutoRecConfig c;
+        c.enabled = arEnabled;
+        c.types = sigid::splitTypes(arTypes);
+        c.minConfidence = arMinConf;
+        c.hangSec = arHang;
+        c.maxSec = arMaxSec;
+        c.maxFolderMB = arMaxMB;
+        c.folder = autoRecFolder();
+        autorec.setConfig(c);
+    }
+
+    void autoRecMenu() {
+        ImGui::Separator();
+        ImGui::TextUnformatted("Auto record");
+        bool changed = false;
+        if (ImGui::Checkbox(CONCAT("Record automatically##sigid_ar_", name), &arEnabled)) {
+            saveSetting("arEnabled", arEnabled);
+            changed = true;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("When a signal of one of these types appears, save its channel to a WAV file\n"
+                              "(from 2 s before it was found until it stops). Recordings can contain\n"
+                              "other people's communications: keep them private.");
+        }
+        ImGui::LeftLabel("Types");
+        ImGui::FillWidth();
+        if (ImGui::InputText(CONCAT("##sigid_ar_types_", name), arTypes, sizeof(arTypes))) {
+            saveSetting("arTypes", std::string(arTypes));
+            changed = true;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Comma-separated parts of type names, any case, e.g.\n"
+                              "TETRA uplink, NFM voice, DMR, POCSAG, Radiosonde");
+        }
+        ImGui::LeftLabel("Min confidence");
+        ImGui::FillWidth();
+        if (ImGui::SliderFloat(CONCAT("##sigid_ar_conf_", name), &arMinConf, 0.3f, 1.0f, "%.2f")) {
+            saveSetting("arMinConf", arMinConf);
+            changed = true;
+        }
+        ImGui::LeftLabel("Stop after quiet");
+        ImGui::FillWidth();
+        if (ImGui::SliderFloat(CONCAT("##sigid_ar_hang_", name), &arHang, 1.0f, 30.0f, "%.0f s")) {
+            saveSetting("arHang", arHang);
+            changed = true;
+        }
+        ImGui::LeftLabel("Longest");
+        ImGui::FillWidth();
+        if (ImGui::SliderFloat(CONCAT("##sigid_ar_max_", name), &arMaxSec, 10.0f, 1800.0f, "%.0f s")) {
+            saveSetting("arMaxSec", arMaxSec);
+            changed = true;
+        }
+        ImGui::LeftLabel("Folder limit");
+        ImGui::FillWidth();
+        if (ImGui::SliderFloat(CONCAT("##sigid_ar_mb_", name), &arMaxMB, 100.0f, 20000.0f, "%.0f MB")) {
+            saveSetting("arMaxMB", arMaxMB);
+            changed = true;
+        }
+        if (changed) { applyAutoRecConfig(); }
+
+        if (arEnabled) {
+            ImGui::Text("%d saved, folder %.0f MB", autorec.recordedCount(), autorec.folderMB());
+            std::string st = autorec.status();
+            if (!st.empty()) { ImGui::TextDisabled("%s", st.c_str()); }
+            auto ev = autorec.events();
+            for (size_t i = 0; i < ev.size() && i < 6; i++) {
+                const auto& e = ev[i];
+                std::tm t{};
+                std::time_t w = e.started;
+#ifdef _WIN32
+                localtime_s(&t, &w);
+#else
+                localtime_r(&w, &t);
+#endif
+                char ts[16];
+                strftime(ts, sizeof(ts), "%H:%M:%S", &t);
+                ImVec4 col = e.active ? ImVec4(1.0f, 0.35f, 0.35f, 1.0f) : ImVec4(0.75f, 0.75f, 0.75f, 1.0f);
+                ImGui::TextColored(col, "%s %s %.4f MHz %.0f s%s", ts, e.label.c_str(), e.freqHz / 1e6, e.seconds, e.active ? " (rec)" : "");
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", e.file.c_str()); }
+            }
+            ImGui::TextDisabled("Saved to recordings/signal_identifier");
+            if (ImGui::IsItemHovered()) { ImGui::SetTooltip("%s\nLog: autorecord_log.csv", autoRecFolder().c_str()); }
+        }
+    }
+
     void saveSetting(const char* key, const json& v) {
         config.acquire();
         config.conf[name][key] = v;
@@ -433,7 +533,7 @@ private:
             { "radiosonde_decoder", "Radiosonde Decoder" }, { "dmr_decoder", "DMR Decoder" },
             { "ism_decoder", "ISM Sensor Decoder" }, { "apt_decoder", "NOAA APT Decoder" }, { "text_decoder", "Text Decoder" },
             { "image_decoder", "SSTV / Fax Decoder" }, { "dsc_decoder", "DSC Decoder" }, { "vdl2_decoder", "VDL2 Decoder" },
-            { "beacon406_decoder", "406 MHz Beacon Decoder" },
+            { "beacon406_decoder", "406 MHz Beacon Decoder" }, { "meteor_demodulator", "Meteor Demodulator" },
         };
         for (const auto& [m, n] : names) {
             if (module == m) { return n; }
@@ -519,6 +619,8 @@ private:
             std::lock_guard<std::mutex> lck(_this->marksMtx);
             _this->marks.clear();
         }
+
+        _this->autoRecMenu();
 
         ImGui::Separator();
         ImGui::TextUnformatted("Band scan");
@@ -1086,6 +1188,15 @@ private:
     EventHandler<ImGui::WaterFall::FFTRedrawArgs> fftRedrawHandler;
     EventHandler<ImGui::WaterFall::FFTRedrawArgs> wfRedrawHandler;
     EventHandler<ImGui::WaterFall::InputHandlerArgs> inputHandler;
+
+    // Auto record
+    sigid::AutoRecorder autorec;
+    bool arEnabled = false;
+    char arTypes[256] = "TETRA uplink, NFM voice, DMR, POCSAG, Radiosonde";
+    float arMinConf = 0.6f;
+    float arHang = 4.0f;
+    float arMaxSec = 300.0f;
+    float arMaxMB = 2000.0f;
 
     // Waterfall boxes
     bool showBoxes = true;

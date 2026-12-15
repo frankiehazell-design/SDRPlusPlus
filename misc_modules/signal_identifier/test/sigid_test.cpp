@@ -4,6 +4,8 @@
 #include "sigid/sigid.h"
 #include "sigid/bandmap.h"
 #include "sigid/marks.h"
+#include "sigid/autorec.h"
+#include <filesystem>
 #include <cstdio>
 #include <functional>
 #include <random>
@@ -277,6 +279,11 @@ int main(int argc, char** argv) {
         if (falses) { failures++; }
     }
 
+    runScene("Meteor-M LRPT (137.9 MHz)", 137.7e6, [](Scene& s) {
+        addPskParam(s, 137.900e6, 0.05, 72000, false, 0.6);
+        addNfmVoice(s, 137.4e6, 0.04);
+    }, { { 137.900e6, "Meteor-M LRPT" } });
+
     // TETRA handsets: one 12.8 ms burst (231 symbols) per 56.67 ms frame, or two slots for data; a base station is
     // on all the time. Bursts on DMR timing (27.5 ms every 60 ms) are not TETRA.
     {
@@ -305,6 +312,118 @@ int main(int argc, char** argv) {
         printf("  %s DMR-timed 4FSK bursts and pi/4-DQPSK bursts every 60 ms: %d TETRA uplink labels in 6 passes\n",
                uplinks == 0 ? "ok  " : "FAIL", uplinks);
         if (uplinks) { failures++; }
+    }
+
+    // Auto recording: NFM voice from 1.0 to 3.0 s next to a steady carrier, recording "NFM voice" only. Passes every
+    // 0.25 s on the last 0.2 s, as in SDR++. Expect one file, centred on the voice, with pre-roll, and one log line.
+    {
+        printf("Auto recording\n");
+        namespace fs = std::filesystem;
+        std::string dir = (fs::temp_directory_path() / "sigid_autorec_test").string();
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        Scene sc(390.5e6, 4.0);
+        {
+            Scene t(sc.center, sc.dur);
+            addNfmVoice(t, 390.9e6, 0.05);
+            for (size_t i = (size_t)(1.0 * sc.fs); i < (size_t)(3.0 * sc.fs); i++) { sc.x[i] += t.x[i]; }
+        }
+        addCarrier(sc, 390.3e6, 0.03);
+        sc.noise(0.01);
+        AutoRecorder rec;
+        AutoRecConfig c;
+        c.enabled = true;
+        c.types = splitTypes("NFM voice; TETRA uplink");
+        c.preSec = 1.0;
+        c.hangSec = 0.5;
+        c.folder = dir;
+        rec.setConfig(c);
+        Analyzer an;
+        const size_t block = (size_t)(0.05 * sc.fs), passEvery = (size_t)(0.25 * sc.fs), cap = (size_t)(0.2 * sc.fs);
+        for (size_t i = 0; i + block <= sc.x.size(); i += block) {
+            rec.push(&sc.x[i], block, sc.fs, sc.center);
+            size_t end = i + block;
+            if (end % passEvery == 0) {
+                an.analyze(&sc.x[end - cap], cap, sc.fs, sc.center);
+                rec.onPass(an.signals(), an.passCount(), end / sc.fs, (std::time_t)1765800000 + (std::time_t)(end / sc.fs));
+            }
+        }
+        rec.stop();
+        auto ev = rec.events();
+        bool one = ev.size() == 1 && ev[0].label == "NFM voice" && std::abs(ev[0].freqHz - 390.9e6) < 3000;
+        printf("  %s one recording, of the NFM voice (%d made%s)\n", one ? "ok  " : "FAIL", (int)ev.size(),
+               ev.empty() ? "" : (", first: " + ev[0].label).c_str());
+        if (!one) { failures++; }
+        if (one) {
+            bool okLen = ev[0].seconds > 2.5 && ev[0].seconds < 4.0;
+            printf("  %s %.2f s long: from before the voice started to after it stopped\n", okLen ? "ok  " : "FAIL", ev[0].seconds);
+            if (!okLen) { failures++; }
+            // Read it back: rate from the header, power before and during the voice, mean frequency of the voice
+            FILE* f = fopen(ev[0].file.c_str(), "rb");
+            uint32_t rate = 0;
+            std::vector<int16_t> d;
+            if (f) {
+                fseek(f, 24, SEEK_SET);
+                fread(&rate, 4, 1, f);
+                fseek(f, 44, SEEK_SET);
+                int16_t b[4096];
+                size_t got;
+                while ((got = fread(b, 2, 4096, f)) > 0) { d.insert(d.end(), b, b + got); }
+                fclose(f);
+            }
+            auto at = [&](size_t k) { return cf(d[2 * k], d[2 * k + 1]); };
+            size_t ns = d.size() / 2;
+            auto power = [&](double t0, double t1) {
+                double p = 0;
+                size_t a = (size_t)(t0 * rate), b = std::min(ns, (size_t)(t1 * rate)), m = 0;
+                for (size_t k = a; k < b; k++, m++) { p += std::norm(at(k)); }
+                return m ? p / m : 0.0;
+            };
+            // The file starts at the first pass that saw the voice minus 1 s of pre-roll: the voice is on from ~0.75 s
+            double noiseP = power(0.05, 0.5), sigP = power(1.0, 2.5);
+            cf acc(0, 0);
+            for (size_t k = (size_t)(1.0 * rate) + 1; k < std::min(ns, (size_t)(2.5 * rate)); k++) { acc += at(k) * std::conj(at(k - 1)); }
+            double meanHz = std::arg(acc) * rate / (2 * 3.14159265358979);
+            bool okWav = rate >= 25000 && rate < 60000 && sigP > 10 * noiseP && std::abs(meanHz) < 2000;
+            printf("  %s WAV at %u S/s: voice %.0f dB above the pre-roll, centred %+.0f Hz from 0\n", okWav ? "ok  " : "FAIL", rate,
+                   10 * std::log10(sigP / std::max(noiseP, 1e-9)), meanHz);
+            if (!okWav) { failures++; }
+            // Named so File Source tunes to the signal; logged once
+            bool okName = ev[0].file.find("_NFM-voice_3909") != std::string::npos && ev[0].file.find("Hz.wav") != std::string::npos;
+            int lines = 0;
+            if (FILE* lf = fopen((dir + "/autorecord_log.csv").c_str(), "r")) {
+                char line[512];
+                while (fgets(line, sizeof(line), lf)) { lines++; }
+                fclose(lf);
+            }
+            printf("  %s file name carries the type and frequency; log has a header and %d entry\n", okName && lines == 2 ? "ok  " : "FAIL", lines - 1);
+            if (!(okName && lines == 2)) { failures++; }
+        }
+        // A recording that is never closed (crash, power cut) still has a header that matches its data
+        {
+            fs::create_directories(dir, ec);
+            std::string path = dir + "/open.wav";
+            uint32_t hdr = 0;
+            long size = 0;
+            {
+                auto r = std::make_unique<ChannelRecorder>(path, 2e6, 1000.0, 12500.0);
+                std::vector<cf> z(2000000, cf(0.01f, 0.0f));
+                r->push(z.data(), z.size());
+                FILE* f = fopen(path.c_str(), "rb");
+                if (f) {
+                    fseek(f, 40, SEEK_SET);
+                    fread(&hdr, 4, 1, f);
+                    fseek(f, 0, SEEK_END);
+                    size = ftell(f);
+                    fclose(f);
+                }
+                r.release();   // never closed, as after a crash
+            }
+            bool ok = size > 44 && (long)hdr == size - 44;
+            printf("  %s unclosed recording: header says %u bytes, file holds %ld\n", ok ? "ok  " : "FAIL", hdr, size - 44);
+            if (!ok) { failures++; }
+        }
+        fs::remove_all(dir, ec);
     }
 
     // Waterfall boxes: consecutive passes extend one box, a gap or a retune starts another, old ones scroll off
