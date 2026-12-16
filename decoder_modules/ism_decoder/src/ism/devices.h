@@ -6,6 +6,9 @@
 namespace ism {
     struct RemoteBurst {
         int symbols = 0, repeats = 0, periodUs = 0;
+        bool fsk = false;        // symbols are FSK bits and periodUs the bit time
+        int deviationHz = 0;
+        bool newPress = true;    // false for further repeats already counted
     };
     // Timing evidence only. A matching waveform does not identify the appliance.
     RemoteBurst remoteBurst(const Packet& packet);

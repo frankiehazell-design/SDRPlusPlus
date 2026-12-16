@@ -16,6 +16,7 @@
 #include <mutex>
 #include "ism/devices.h"
 #include "ism/fsk.h"
+#include <cmath>
 #include "ism/pulse.h"
 
 // windows.h (pulled in by SDR++ headers) defines min/max macros that break std::min/std::max
@@ -77,6 +78,7 @@ public:
         vfo->setSnapInterval(10000);
         det.reset();
         fsk.reset();
+        remotes.reset();
         sink.init(vfo->output, dataHandler, this);
         sink.start();
         enabled = true;
@@ -97,6 +99,7 @@ private:
         ism::Analysis a;
         std::string decoded;
         ism::RemoteBurst burst;
+        double seen = 0;
     };
     struct Sensor {
         ism::Reading last;
@@ -141,7 +144,14 @@ private:
         ism::Bits row;
         row.b = b.bits;
         a.rows.push_back(row);
-        record(a, ism::decodeFskDevices(b), b.freqOffsetHz, b.snrDb);
+        auto readings = ism::decodeFskDevices(b);
+        // Decoded sensors also repeat frames. Track them so their repeats stay grouped, but report only unknowns.
+        auto remote = remotes.add(b);
+        ism::RemoteBurst burst;
+        if (readings.empty() && remote.repeats >= 2) {
+            burst = { remote.bits, remote.repeats, remote.bitUs, true, remote.deviationHz, remote.newPress };
+        }
+        record(a, readings, b.freqOffsetHz, b.snrDb, burst);
     }
 
     void handlePacket(const ism::Packet& p) {
@@ -173,16 +183,34 @@ private:
             dec += r.model + " " + r.id;
         }
         if (burst.repeats) {
-            const char* family = readings.empty() ? "Possible remote" : "EV1527 / PT2262";
+            const char* family = !readings.empty() ? "EV1527 / PT2262" : burst.fsk ? "Possible FSK remote" : "Possible remote";
             if (readings.empty()) { dec = family; }
-            char summary[180];
-            snprintf(summary, sizeof(summary), "%s   %.5f MHz   %.1f dB SNR   %d symbols x %d   %d us/symbol",
-                     family, f, snrDb, burst.symbols, burst.repeats, burst.periodUs);
+            char summary[200];
+            if (burst.fsk) {
+                snprintf(summary, sizeof(summary), "%s   %.5f MHz   %.1f dB SNR   %d bits x %d   %d us/bit   +-%.0f kHz",
+                         family, f, snrDb, burst.symbols, burst.repeats, burst.periodUs, burst.deviationHz / 1000.0);
+            }
+            else {
+                snprintf(summary, sizeof(summary), "%s   %.5f MHz   %.1f dB SNR   %d symbols x %d   %d us/symbol",
+                         family, f, snrDb, burst.symbols, burst.repeats, burst.periodUs);
+            }
             lastRemote = clockNow() + "   " + summary;
-            remoteCount++;
+            if (burst.newPress) { remoteCount++; }
+            if (burst.fsk && burst.newPress) {
+                // The first frame of a press was logged before it could be matched. Hide its bits too.
+                for (auto& l : log) {
+                    if (nowSec() - l.seen > 1.0) { break; }
+                    if (l.a.coding == ism::Coding::FSK && l.decoded.empty() && std::fabs(l.freqMHz - f) < 0.02) {
+                        l.decoded = dec;
+                        l.burst = burst;
+                        l.burst.repeats = 1;
+                        l.a.rows.clear();
+                    }
+                }
+            }
         }
         if (readings.empty() && !burst.repeats && !showUnknown) { return; }
-        log.push_front({ clockNow(), f, p.snrDb, a, dec, burst });
+        log.push_front({ clockNow(), f, p.snrDb, a, dec, burst, nowSec() });
         if (log.size() > 500) { log.pop_back(); }
     }
 
@@ -249,7 +277,7 @@ private:
         bool open = true;
         if (ImGui::Begin(CONCAT("ISM sensors and remotes##", name), &open)) {
             ImGui::Text("Remote activity  |  %llu bursts", (unsigned long long)remoteCount);
-            if (lastRemote.empty()) { ImGui::TextDisabled("Waiting for repeated PWM frames"); }
+            if (lastRemote.empty()) { ImGui::TextDisabled("Waiting for repeated remote frames (pulse-width or FSK)"); }
             else { ImGui::TextWrapped("%s", lastRemote.c_str()); }
             ImGui::TextDisabled("Key fobs, garage remotes, doorbells and sensors can share a format.");
             heading("Devices");
@@ -346,6 +374,11 @@ private:
                 if (l.decoded.empty()) { ImGui::TextDisabled("unknown"); }
                 else { ImGui::TextUnformatted(l.decoded.c_str()); }
                 ImGui::TableSetColumnIndex(5);
+                if (l.burst.repeats && l.burst.fsk) {
+                    ImGui::Text("%d bits x %d, %d us/bit, +-%.0f kHz", l.burst.symbols, l.burst.repeats, l.burst.periodUs,
+                                l.burst.deviationHz / 1000.0);
+                    continue;
+                }
                 if (l.burst.repeats) {
                     ImGui::Text("%d symbols x %d, %d us/symbol", l.burst.symbols, l.burst.repeats, l.burst.periodUs);
                     continue;
@@ -368,6 +401,7 @@ private:
     dsp::sink::Handler<dsp::complex_t> sink;
     ism::OokDetector det;
     ism::FskDetector fsk;
+    ism::FskRemoteTracker remotes;   // used on the DSP thread only
     EventHandler<ImGui::WaterFall::FFTRedrawArgs> fftRedrawHandler;
 
     std::mutex mtx;

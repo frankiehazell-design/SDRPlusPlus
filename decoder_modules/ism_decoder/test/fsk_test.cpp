@@ -343,6 +343,80 @@ static void testNoiseAndOok() {
     CHECK(r2.bursts.empty(), "OOK carrier gave %zu FSK bursts", r2.bursts.size());
 }
 
+// A car-key style frame: 1010 preamble, then Manchester-coded data (one chip per sliced bit)
+static std::vector<uint8_t> keyFrame(uint64_t data, int dataBits) {
+    std::vector<uint8_t> b;
+    for (int i = 0; i < 24; i++) { b.push_back((uint8_t)(i & 1 ? 0 : 1)); }
+    b.push_back(0); b.push_back(0); b.push_back(1); b.push_back(1);   // sync breaks the preamble
+    for (int i = dataBits - 1; i >= 0; i--) {
+        int v = (int)((data >> i) & 1);
+        b.push_back((uint8_t)v);
+        b.push_back((uint8_t)!v);
+    }
+    return b;
+}
+
+// Separate bursts with the given gaps (ms); returns every report the tracker gave
+static std::vector<FskRemote> remoteRun(const std::vector<std::vector<uint8_t>>& frames, double gapMs, double snrDb,
+                                        double bitUs = 100, double devHz = 30000) {
+    double sigma = 0.01, amp = std::sqrt(2 * sigma * sigma * std::pow(10.0, snrDb / 10.0));
+    std::vector<cf> iq(50000, cf(0, 0));
+    for (const auto& f : frames) {
+        fsk(iq, iq.size(), f, bitUs, SAMPLE_RATE, 25000, devHz, amp);
+        iq.resize(iq.size() + (size_t)(gapMs * 1e-3 * SAMPLE_RATE), cf(0, 0));
+    }
+    iq.resize(iq.size() + 50000, cf(0, 0));
+    addNoise(iq, sigma);
+    auto r = decode(iq);
+    FskRemoteTracker t;
+    std::vector<FskRemote> out;
+    for (const auto& b : r.bursts) {
+        auto x = t.add(b);
+        if (x.repeats >= 2) { out.push_back(x); }
+    }
+    return out;
+}
+
+static void testRemotes() {
+    auto key = keyFrame(0xC3A51E7D96ull, 40), other = keyFrame(0x5B0F2E91C4ull, 40);
+    auto presses = [](const std::vector<FskRemote>& v) { int n = 0; for (auto& x : v) { n += x.newPress; } return n; };
+    {
+        auto v = remoteRun({ key, key, key }, 12, 20);
+        CHECK(!v.empty() && presses(v) == 1 && v.back().repeats == 3 && near(v.back().bitUs, 100, 6) &&
+              near(v.back().deviationHz, 30000, 4000), "3 frames 12 ms apart: %zu reports, repeats %d, %d us, +-%d Hz",
+              v.size(), v.empty() ? 0 : v.back().repeats, v.empty() ? 0 : v.back().bitUs, v.empty() ? 0 : v.back().deviationHz);
+        if (!v.empty()) { printf("  separate bursts: %d bits x %d, %d us/bit, +-%d Hz\n", v.back().bits, v.back().repeats, v.back().bitUs, v.back().deviationHz); }
+    }
+    {
+        // Back to back in one burst, no gap between copies
+        std::vector<uint8_t> joined;
+        for (int k = 0; k < 4; k++) { joined.insert(joined.end(), key.begin(), key.end()); }
+        auto v = remoteRun({ joined }, 10, 20);
+        CHECK(v.size() == 1 && v[0].repeats >= 3 && v[0].newPress && near(v[0].bits, (double)key.size(), 3),
+              "4 frames in one burst: %zu reports, %d bits x %d", v.size(), v.empty() ? 0 : v[0].bits, v.empty() ? 0 : v[0].repeats);
+        if (!v.empty()) { printf("  one burst: %d bits x %d\n", v[0].bits, v[0].repeats); }
+    }
+    {
+        auto v = remoteRun({ key, key }, 12, 12);
+        CHECK(presses(v) == 1, "two frames at 12 dB SNR: %zu reports", v.size());
+    }
+    {
+        auto v = remoteRun({ key, other }, 12, 20);
+        CHECK(v.empty(), "two different frames gave %zu reports", v.size());
+    }
+    {
+        auto v = remoteRun({ key, key }, 900, 20);
+        CHECK(v.empty(), "frames 0.9 s apart gave %zu reports", v.size());
+    }
+    {
+        // A pure 1010 tone and a constant carrier swing carry no data
+        std::vector<uint8_t> tone(200);
+        for (size_t i = 0; i < tone.size(); i++) { tone[i] = (uint8_t)((i / 2) & 1); }
+        auto v = remoteRun({ tone, tone, tone }, 12, 20);
+        CHECK(v.empty(), "repeated tone pattern gave %zu reports", v.size());
+    }
+}
+
 static bool writeWav(const std::string& path, const std::vector<cf>& iq, int rate) {
     FILE* f = fopen(path.c_str(), "wb");
     if (!f) { return false; }
@@ -361,6 +435,25 @@ static bool writeWav(const std::string& path, const std::vector<cf>& iq, int rat
 }
 
 int main(int argc, char** argv) {
+    if (argc > 2 && std::string(argv[1]) == "--keywav") {
+        // 1 MHz recording centred on 433.92 MHz: three presses of an FSK car key, three frames each
+        const double R = 1000000;
+        std::vector<cf> iq((size_t)(R * 0.3), cf(0, 0));
+        auto key = keyFrame(0xC3A51E7D96ull, 40);
+        for (int press = 0; press < 3; press++) {
+            for (int k = 0; k < 3; k++) {
+                fsk(iq, iq.size(), key, 100, R, 20000, 30000, 0.15);
+                iq.resize(iq.size() + (size_t)(R * 0.012), cf(0, 0));
+            }
+            key = keyFrame(0xC3A51E7D96ull + 0x9E3779B1ull * (press + 1), 40);   // a rolling code changes each press
+            iq.resize(iq.size() + (size_t)(R * 1.5), cf(0, 0));
+        }
+        addNoise(iq, 0.004);
+        std::string path = std::string(argv[2]) + "/ism_fsk_key_433920000Hz.wav";
+        bool ok = writeWav(path, iq, (int)R);
+        printf("%s %s\n", ok ? "wrote" : "could not write", path.c_str());
+        return ok ? 0 : 1;
+    }
     if (argc > 2 && std::string(argv[1]) == "--wav") {
         // 1 MHz recording centred on 868.3 MHz: four FSK sensors transmitting in turn
         const double R = 1000000;
@@ -387,6 +480,8 @@ int main(int argc, char** argv) {
     testDevices();
     printf("tyre pressure sensors\n");
     testTpms();
+    printf("FSK remotes\n");
+    testRemotes();
     printf("noise\n");
     testNoiseAndOok();
     printf("sensitivity\n");

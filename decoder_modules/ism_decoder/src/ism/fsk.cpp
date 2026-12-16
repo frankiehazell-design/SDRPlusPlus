@@ -75,6 +75,7 @@ namespace ism {
         if (!sliceFsk(freq, b)) { return; }
         b.rssiDb = 10.0 * std::log10(level);
         b.snrDb = 10.0 * std::log10(level / noise);
+        b.endSample = n;
         if (onBurst) { onBurst(b); }
     }
 
