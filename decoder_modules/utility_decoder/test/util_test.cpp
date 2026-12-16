@@ -14,6 +14,11 @@
 #include "util/zwave.h"
 #include "util/sondes.h"
 #include "util/dstar.h"
+#include "util/lora.h"
+#include "util/gps.h"
+#include "util/dab.h"
+#include "util/pskburst.h"
+#include "util/hrpt.h"
 extern "C" {
 #include "ft8lib/message.h"
 #include "ft8lib/encode.h"
@@ -834,6 +839,261 @@ int main() {
         std::vector<cf> iq(48000 * 5);
         for (auto& v : iq) { v = cf((float)g(rng), (float)g(rng)); }
         check(run(m, iq).empty(), "noise: nothing");
+    }
+
+    printf("LoRa\n");
+    {
+        std::normal_distribution<double> g(0.0, 1.0);
+        struct C {
+            int sf;
+            double bw;
+            int sw;
+            double snrDb, cfoHz;
+            int tau;
+            const char* want;
+        };
+        for (C c : { C{ 11, 250000.0, 0x2B, 0.0, 3100.0, 777, "Meshtastic (LongFast)" }, C{ 7, 125000.0, 0x34, 5.0, -2000.0, 37, "LoRaWAN" },
+                     C{ 9, 125000.0, 0x12, -5.0, 500.0, 300, "private LoRa network" }, C{ 12, 125000.0, 0x34, -15.0, 1200.0, 1000, "LoRaWAN" } }) {
+            std::vector<int> data;
+            for (int i = 0; i < 30; i++) { data.push_back((int)(rng() % (1u << c.sf))); }
+            auto pk = lora::packet(c.sf, c.sw, data);
+            std::vector<cf> iq((size_t)(c.tau + (5 << c.sf)), cf(0, 0));
+            iq.insert(iq.end(), pk.begin(), pk.end());
+            iq.resize(iq.size() + (size_t)(6 << c.sf), cf(0, 0));
+            double amp = std::pow(10.0, c.snrDb / 20.0), ph = 0;
+            for (size_t i = 0; i < iq.size(); i++) {
+                ph += 2 * PI * c.cfoHz / c.bw;
+                iq[i] = iq[i] * cf((float)(amp * std::cos(ph)), (float)(amp * std::sin(ph))) +
+                        cf((float)(g(rng) / std::sqrt(2.0)), (float)(g(rng) / std::sqrt(2.0)));
+            }
+            LoraMode m(c.bw);
+            auto ev = run(m, iq);
+            std::string got;
+            for (auto& e : ev) { got += "[" + e.summary + " | " + e.detail + "] "; }
+            check(ev.size() == 1 && ev[0].summary == c.want && ev[0].detail.find(fmt("SF%d,", c.sf)) == 0 &&
+                      ev[0].detail.find("30 data symbols") != std::string::npos,
+                  fmt("SF%d %.0f dB: ", c.sf, c.snrDb) + got);
+        }
+        LoraMode m(125000.0);
+        std::vector<cf> iq(125000 * 4);
+        for (auto& v : iq) { v = cf((float)g(rng), (float)g(rng)); }
+        check(run(m, iq).empty(), "noise: nothing");
+    }
+
+    printf("GPS L1\n");
+    {
+        // First 10 chips of PRN 1-4 in octal: 1440, 1620, 1710, 1744 (IS-GPS-200)
+        const int first[4] = { 01440, 01620, 01710, 01744 };
+        for (int p = 1; p <= 4; p++) {
+            auto c = gps::caCode(p);
+            int v = 0;
+            for (int i = 0; i < 10; i++) { v = v << 1 | c[(size_t)i]; }
+            check(v == first[p - 1], fmt("PRN %d first chips %o", p, v));
+        }
+        std::normal_distribution<double> g(0.0, 1.0);
+        struct S {
+            int prn;
+            double cn0, dop, phaseChips;
+        };
+        std::vector<S> sats = { { 5, 46, 2300, 123.4 }, { 17, 41, -1700, 800.0 }, { 29, 43, 4100, 10.0 } };
+        std::vector<std::vector<int>> codes;
+        for (auto& s : sats) { codes.push_back(gps::caCode(s.prn)); }
+        size_t n = (size_t)(gps::RATE * 0.004);
+        std::vector<cf> iq(n);
+        for (size_t i = 0; i < n; i++) {
+            double t = i / gps::RATE;
+            cf v((float)(g(rng) / std::sqrt(2.0)), (float)(g(rng) / std::sqrt(2.0)));   // noise power 1 over 2.048 MHz
+            for (size_t k = 0; k < sats.size(); k++) {
+                double amp = std::sqrt(std::pow(10.0, sats[k].cn0 / 10.0) / gps::RATE);
+                int chip = (int)std::floor(std::fmod(t * 1.023e6 + 1023.0 - sats[k].phaseChips, 1023.0));
+                double sgn = codes[k][(size_t)chip] ? -1.0 : 1.0;
+                v += std::polar((float)(amp * sgn), (float)(2 * PI * sats[k].dop * t));
+            }
+            iq[i] = v;
+        }
+        GpsMode m;
+        m.process(iq.data(), (int)iq.size());
+        m.finishNow();
+        std::string got;
+        for (auto& s : m.lastResult) { got += fmt("G%02d %.0f dB-Hz %.0f Hz %.1f; ", s.prn, s.cn0, s.dopplerHz, s.codePhaseChips); }
+        bool ok = m.lastResult.size() == 3;
+        for (auto& s : sats) {
+            bool hit = false;
+            for (auto& r : m.lastResult) {
+                hit = hit || (r.prn == s.prn && std::abs(r.dopplerHz - s.dop) <= 500 && std::abs(r.cn0 - s.cn0) < 4 &&
+                              std::abs(std::remainder(r.codePhaseChips - s.phaseChips, 1023.0)) < 1.5);
+            }
+            ok = ok && hit;
+        }
+        check(ok, "three satellites: " + got);
+        // Noise alone
+        for (auto& v : iq) { v = cf((float)(g(rng) / std::sqrt(2.0)), (float)(g(rng) / std::sqrt(2.0))); }
+        GpsMode m2;
+        m2.process(iq.data(), (int)iq.size());
+        m2.finishNow();
+        check(m2.lastResult.empty(), fmt("noise: %d found", (int)m2.lastResult.size()));
+    }
+
+    printf("DAB\n");
+    {
+        // FIC coding round trip
+        std::vector<std::vector<uint8_t>> fibs = { dab::fig1Label(0, 0xCE15, "Test Mux"), dab::fig1Label(1, 0xC221, "Station One"), {} };
+        auto bits = dab::encodeFicBlock(fibs);
+        std::vector<float> soft(bits.size());
+        for (size_t i = 0; i < bits.size(); i++) { soft[i] = bits[i] ? -1.0f : 1.0f; }
+        for (int k = 0; k < 60; k++) { soft[(size_t)(rng() % soft.size())] *= -1.0f; }   // some errors
+        std::vector<std::vector<uint8_t>> back;
+        dab::decodeFicBlock(soft.data(), back);
+        check(bits.size() == 2304 && back.size() == 3 && !back[0].empty() && !back[1].empty() && !back[2].empty(), "FIC block round trip, 60 bit errors");
+
+        const char* names[] = { "BBC Radio 1", "BBC Radio 2", "BBC Radio 3", "BBC Radio 4", "BBC 5 Live" };
+        std::vector<cf> iq(20000, cf(0, 0));
+        for (int f = 0; f < 3; f++) {
+            std::vector<std::vector<uint8_t>> blocks;
+            for (int b = 0; b < 4; b++) {
+                int k = (f * 4 + b) % 5;
+                blocks.push_back(dab::encodeFicBlock({ dab::fig1Label(0, 0xCE15, "BBC National DAB"), dab::fig1Label(1, 0xC221 + (uint32_t)k, names[k]), {} }));
+            }
+            auto fr = dab::frame(blocks, 77u + f);
+            iq.insert(iq.end(), fr.begin(), fr.end());
+        }
+        iq.resize(iq.size() + 20000, cf(0, 0));
+        std::normal_distribution<double> g(0.0, 1.0);
+        double ph = 0, sigma = std::sqrt(0.1 / 2.0);   // 10 dB SNR
+        for (auto& v : iq) {
+            ph += 2 * PI * 1700.0 / dab::RATE;
+            v = v * std::polar(1.0f, (float)ph) + cf((float)(sigma * g(rng)), (float)(sigma * g(rng)));
+        }
+        DabMode m;
+        auto ev = run(m, iq);
+        std::string got;
+        for (auto& e : ev) { got += "[" + e.kind + ": " + e.summary + "] "; }
+        check(m.ensemble == "BBC National DAB" && m.services.size() == 5 && m.services[0xC224] == "BBC Radio 4", got + m.status());
+        DabMode m2;
+        std::vector<cf> noise(dab::FRAME * 3);
+        for (auto& v : noise) { v = cf((float)g(rng), (float)g(rng)); }
+        check(run(m2, noise).empty(), "noise: nothing");
+    }
+
+    printf("PSK bursts (Iridium, Inmarsat-C, HFDL)\n");
+    {
+        std::normal_distribution<double> g(0.0, 1.0);
+        // Root-raised-cosine-ish shaping: a Hann-windowed sinc over 6 symbols
+        auto psk = [&](double rate, double baud, int M, double seconds, double offHz, double snrDb) {
+            int sps = (int)std::lround(rate / baud);
+            size_t nsym = (size_t)(seconds * baud);
+            std::vector<cf> up(nsym * (size_t)sps + (size_t)(6 * sps), cf(0, 0));
+            for (size_t k = 0; k < nsym; k++) { up[k * (size_t)sps] = std::polar(1.0f, (float)(2 * PI * (rng() % M) / M + PI / 4)); }
+            std::vector<float> h((size_t)(6 * sps + 1));
+            for (int i = 0; i <= 6 * sps; i++) {
+                double tt = (i - 3.0 * sps) / sps;
+                double sinc = std::abs(tt) < 1e-9 ? 1.0 : std::sin(PI * tt) / (PI * tt);
+                h[(size_t)i] = (float)(sinc * (0.5 + 0.5 * std::cos(PI * (i - 3.0 * sps) / (3.0 * sps))));
+            }
+            std::vector<cf> y(up.size());
+            for (size_t i = 0; i < up.size(); i++) {
+                cf a(0, 0);
+                for (size_t j = 0; j < h.size() && j <= i; j++) { a += up[i - j] * h[j]; }
+                y[i] = a;
+            }
+            double sig = 0;
+            for (auto& v : y) { sig += std::norm(v); }
+            sig /= y.size();
+            double sigma = std::sqrt(sig / std::pow(10.0, snrDb / 10.0) / 2.0);
+            double ph = 0;
+            for (auto& v : y) {
+                ph += 2 * PI * offHz / rate;
+                v = v * std::polar(1.0f, (float)ph) + cf((float)(sigma * g(rng)), (float)(sigma * g(rng)));
+            }
+            return y;
+        };
+        auto r = PskBurstMode::analyse(psk(250000, 25000, 4, 0.0083, 3000, 15), 250000, 25000);
+        check(std::abs(r.baud - 25000) < 600 && r.order == 4 && std::abs(r.offsetHz - 3000) < 300, fmt("Iridium-like: %.0f Bd order %d %+.0f Hz", r.baud, r.order, r.offsetHz));
+        r = PskBurstMode::analyse(psk(9600, 1200, 2, 1.0, -150, 10), 9600, 1200);
+        check(std::abs(r.baud - 1200) < 20 && r.order == 2 && std::abs(r.offsetHz + 150) < 10, fmt("Inmarsat-C-like: %.0f Bd order %d %+.0f Hz", r.baud, r.order, r.offsetHz));
+        r = PskBurstMode::analyse(psk(12600, 1800, 8, 1.8, 40, 15), 12600, 1800);   // 7 samples a symbol in the generator
+        check(std::abs(r.baud - 1800) < 40 && r.order == 8, fmt("HFDL-like 8-PSK: %.0f Bd order %d", r.baud, r.order));
+        // Bursts through the mode
+        std::vector<cf> iq;
+        for (int b = 0; b < 3; b++) {
+            iq.resize(iq.size() + 20000);
+            auto x = psk(250000, 25000, 4, 0.0083, -5000, 15);
+            iq.insert(iq.end(), x.begin(), x.end());
+        }
+        iq.resize(iq.size() + 300000);
+        for (size_t i = 0; i < iq.size(); i++) { iq[i] += cf((float)(0.05 * g(rng)), (float)(0.05 * g(rng))); }
+        PskBurstMode m("Iridium", 250000, 25000, false, 4);
+        auto ev = run(m, iq);
+        check(ev.size() >= 1 && ev[0].summary.find("QPSK") != std::string::npos, "Iridium bursts: " + (ev.empty() ? m.status() : ev[0].summary + " | " + ev[0].detail));
+        std::vector<cf> noise(250000);
+        for (auto& v : noise) { v = cf((float)g(rng), (float)g(rng)); }
+        PskBurstMode m2("Iridium", 250000, 25000, false, 4);
+        check(run(m2, noise).empty(), "noise: nothing");
+    }
+
+    printf("HRPT\n");
+    {
+        auto pat = [](int line, int p, int c) -> uint16_t { return (uint16_t)((p / 2 + 100 * line + 37 * c) & 0x3FF); };
+        std::vector<int> bits;
+        for (int i = 0; i < 2000; i++) { bits.push_back((int)(rng() & 1)); }
+        for (int l = 0; l < 2; l++) {
+            auto w = hrpt::frameWords(l, pat);
+            for (uint16_t v : w) {
+                for (int k = 9; k >= 0; k--) { bits.push_back((v >> k) & 1); }
+            }
+        }
+        for (int i = 0; i < 5000; i++) { bits.push_back((int)(rng() & 1)); }
+#ifdef HRPT_DEBUG
+        double rate = 2400000.0, chipRate = 2 * hrpt::BITRATE, ph = 0, y = 0, offHz = 0, nz = 0;
+#else
+        double rate = 2400000.0, chipRate = 2 * hrpt::BITRATE * (1 + 20e-6), ph = 0, y = 0, offHz = 15000.0, nz = 0.15;
+#endif
+        std::normal_distribution<double> g(0.0, 1.0);
+        std::vector<cf> iq;
+        size_t nChips = bits.size() * 2;
+        auto chipAt = [&](size_t c) {
+            int b = bits[std::min(c / 2, bits.size() - 1)];
+            return (c % 2 == 0) == (b == 1) ? 1.0 : -1.0;   // split-phase: 1 = high then low
+        };
+        for (size_t i = 0; i + 2 < (size_t)(nChips * rate / chipRate); i++) {
+            // The chip waveform averaged over this sample's interval, then a gentle band limit
+            double a = i * chipRate / rate, bnd = (i + 1) * chipRate / rate, v = 0;
+            for (size_t c = (size_t)a; (double)c < bnd; c++) { v += chipAt(c) * (std::min(bnd, (double)c + 1) - std::max(a, (double)c)); }
+            v /= (bnd - a);
+            y += 0.8 * (v - y);
+            ph += 2 * PI * offHz / rate;
+            iq.push_back(std::polar(1.0f, (float)(ph + 1.17 * y)) + cf((float)(nz * g(rng)), (float)(nz * g(rng))));
+        }
+        HrptMode m;
+        run(m, iq);
+#ifdef HRPT_DEBUG
+        {
+            // Best alignment of the decoded bits against what was sent, in windows along the stream
+            auto& d = m.dbgBits;
+            printf("    decoded %zu bits, sent %zu\n", d.size(), bits.size());
+            for (size_t w = 0; w + 2000 < d.size(); w += 20000) {
+                int bestErr = 1 << 30, bestLag = 0;
+                for (int lag = -60; lag <= 60; lag++) {
+                    int err = 0;
+                    for (size_t i = w; i < w + 2000; i++) {
+                        long j = (long)i + lag;
+                        if (j < 0 || j >= (long)bits.size()) { err++; continue; }
+                        err += d[i] != bits[(size_t)j];
+                    }
+                    if (err < bestErr) { bestErr = err; bestLag = lag; }
+                }
+                printf("    at %zu: lag %d, %d/2000 errors\n", w, bestLag, bestErr);
+            }
+        }
+#endif
+        int good = 0, total = 0;
+        for (size_t l = 0; l < m.lines.size(); l++) {
+            for (int p = 0; p < hrpt::PIXELS; p++) {
+                total++;
+                good += m.lines[l][(size_t)p] == pat((int)l, p, 1);
+            }
+        }
+        check(m.lines.size() == 2 && good > total * 0.99, fmt("%d lines, %d of %d pixels right; ", (int)m.lines.size(), good, total) + m.status());
     }
 
     printf("\n%s\n", failures ? (std::to_string(failures) + " FAILED").c_str() : "All checks passed");

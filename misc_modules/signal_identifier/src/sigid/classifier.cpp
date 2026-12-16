@@ -144,7 +144,14 @@ namespace sigid {
         // Very wide: label from bandwidth and frequency only
         if (bw > 400000.0) {
             if (inMHz(fHz, 1088.0, 1092.0)) { c = make("ADS-B / Mode S", "1090 MHz pulses, " + bwS, 0.7f, "adsb_decoder"); }
-            else if (inMHz(fHz, 174.0, 240.0) && bw > 1.2e6 && bw < 1.8e6) { c = make("DAB (likely)", "OFDM, " + bwS, 0.6f); }
+            else if (inMHz(fHz, 174.0, 240.0) && bw > 1.2e6 && bw < 1.8e6) {
+                c = make("DAB (likely)", "OFDM, " + bwS + "; the Utility Decoder lists its stations", 0.6f, "utility_decoder:dab");
+            }
+            else if (inMHz(fHz, 1698.0, 1708.0)) { c = make("NOAA HRPT (likely)", "665 kbit/s split-phase PM, " + bwS, 0.55f, "utility_decoder:hrpt"); }
+            // UK terrestrial TV: 8 MHz multiplexes in 470-694 MHz. A 2.4 MS/s dongle sees only part of one
+            else if (inMHz(fHz, 470.0, 694.0) && bw > 1.8e6) {
+                c = make("DVB-T/T2 TV multiplex (likely)", "flat OFDM, " + bwS + "; about 7.6 MHz wide: too wide for an RTL-SDR to decode", 0.5f);
+            }
             else if (bw > 4.0e6) { c = make("Wideband (TV/LTE/Wi-Fi?)", bwS, 0.3f); }
             else { c = make("Wideband signal", bwS, 0.3f); }
             return c;
@@ -236,7 +243,24 @@ namespace sigid {
             char d[96];
             snprintf(d, sizeof(d), "chirps, SF%d, %s %s", sf, fmtBw(best).c_str(), f.chirpRateHzPerS > 0 ? "(up)" : "(down: inverted or downlink)");
             bool loraBand = inMHz(fHz, 433.05, 434.79) || inMHz(fHz, 863.0, 870.0) || inMHz(fHz, 169.4, 169.475) || inMHz(fHz, 902.0, 928.0);
-            if (sf >= 5 && sf <= 12) { return make(loraBand ? "LoRa" : "LoRa-like chirps", d, loraBand ? 0.85f : 0.55f); }
+            const char* dec = std::abs(best - 125000) < 1 ? "utility_decoder:lora_125" : std::abs(best - 250000) < 1 ? "utility_decoder:lora_250"
+                              : std::abs(best - 500000) < 1 ? "utility_decoder:lora_500" : "";
+            if (sf >= 5 && sf <= 12) { return make(loraBand ? "LoRa" : "LoRa-like chirps", d, loraBand ? 0.85f : 0.55f, sf >= 7 ? dec : ""); }
+        }
+
+        // L-band satellites, by band
+        if (inMHz(fHz, 1616.0, 1626.5) && bw < 60000.0) {
+            return make("Iridium (likely)", "25 kBd QPSK bursts, " + bwS, 0.6f, "utility_decoder:iridium");
+        }
+        if (inMHz(fHz, 1537.0, 1545.0) && bw < 6000.0) {
+            return make("Inmarsat-C (likely)", "1200 Bd BPSK carrier, " + bwS, 0.5f, "utility_decoder:inmarsatc");
+        }
+        if (std::abs(fHz - 1575.42e6) < 1.2e6) {
+            return make("GPS L1 (likely)", "spread spectrum below the noise; the Utility Decoder finds the satellites, " + bwS, 0.5f, "utility_decoder:gps");
+        }
+        // HFDL: 1800 Bd PSK bursts from aeronautical ground stations on HF
+        if (hf(fHz) && f.symbolRate > 0.0 && near(f.symbolRate, 1800) && bw > 2000.0 && bw < 3400.0) {
+            return make("HFDL (likely)", "1800 Bd PSK, " + bwS, 0.55f, "utility_decoder:hfdl");
         }
 
         // Time-slotted amateur weak-signal modes and other narrow data, by where they sit
@@ -522,7 +546,9 @@ namespace sigid {
         // Decided by structure the model has no family for (chirps) or by a reserved band: the model only comments
         if (c.label.find("LoRa") != std::string::npos || c.label == "406 MHz distress beacon" || !f.syncProtocol.empty() ||
             c.label == "TETRA uplink" || c.label == "FT8" || c.label == "FT4" || c.label == "WSPR beacons" || c.label == "NAVTEX" ||
-            c.label.rfind("MSF", 0) == 0) {
+            c.label.rfind("MSF", 0) == 0 || c.label.find("Iridium") != std::string::npos || c.label.find("Inmarsat") != std::string::npos ||
+            c.label.find("GPS") != std::string::npos || c.label.find("HFDL") != std::string::npos || c.label.find("HRPT") != std::string::npos ||
+            c.label.find("DVB-T") != std::string::npos || c.label.find("DAB") != std::string::npos) {
             char n2[48];
             snprintf(n2, sizeof(n2), "  [model: %s %.0f%%]", familyName(p.family), p.prob * 100.0f);
             c.details += n2;

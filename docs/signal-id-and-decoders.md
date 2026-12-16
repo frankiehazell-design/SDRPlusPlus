@@ -685,6 +685,11 @@ All modes have tests in `decoder_modules/utility_decoder/test/util_test.cpp`, us
 | Radiosonde DFM | position, height, time | 2500 Bd Manchester, Hamming (8,4) corrects one bit per word |
 | Radiosonde iMet | position, height, satellites, time | 1200 Bd Bell 202 tones over FM, CRC-16 |
 | D-STAR headers | MY/suffix, UR, RPT1/RPT2, data and emergency flags | 4800 bit/s GMSK; descrambled, de-interleaved, Viterbi, CRC; voice not decoded |
+| LoRa (125/250/500 kHz) | network (LoRaWAN, Meshtastic and its preset, private), SF, length, airtime | from the chirps and sync word only; payloads not decoded |
+| GPS L1 | satellites heard, C/N0, Doppler | 4 ms snapshot every 5 s, FFT search; no position. Needs an active antenna and bias-tee |
+| DAB ensemble and stations | multiplex name and station names | FIC only (FIG 1/0, 1/1); audio not decoded |
+| Iridium, Inmarsat-C, HFDL | burst length, symbol rate, PSK order, offset | measures the signal; messages not decoded |
+| NOAA HRPT | AVHRR channel 2 picture, `utility/hrpt_*.png` | needs a tracking dish or helix |
 
 The identifier names these by place and shape:
 - FT8, FT4 and WSPR come from the standard dial frequencies (signal 0.1-3.1 kHz above the dial).
@@ -712,6 +717,25 @@ Other modules gained modes in the same batch:
 - The identifier sends D-STAR (found by its frame sync) to the Utility Decoder and YSF to the DMR decoder. 9600 Bd in
   the 2 m / 70 cm bands is **9600 Bd packet (G3RUH)**. 1200, 4800 or 9600 Bd in the satellite sub-bands (145.8–146.0,
   435–438 MHz) is **Amateur satellite telemetry (AX.25, likely)**. Both go to the APRS decoder.
+
+Batch 5 notes:
+- **LoRa.** Per spreading factor (7-12) the VFO's samples are dechirped in blocks of 2^SF. A preamble is the same
+  FFT bin over several blocks. The SFD's down-chirps give the timing and frequency offset (up bin = tau + offset,
+  down bin = offset - tau). That leaves tau or tau + N/2, settled by which alignment makes the SFD and the two
+  sync-word symbols clean tones. Sync word 0x34 is LoRaWAN, 0x2B Meshtastic (with the preset from SF and bandwidth),
+  0x12 private. Tested down to -15 dB SNR at SF12.
+- **GPS.** C/A codes checked against IS-GPS-200 (first ten chips of PRN 1-4). 32 satellites x 26 Doppler cells
+  of 500 Hz x 4 ms; the work is spread over later blocks so the DSP thread never waits.
+- **DAB.** Null-symbol timing, cyclic-prefix fine frequency, whole-carrier offset from where the carriers sit
+  (confirmed by the FIB CRCs), D-QPSK with the per-symbol turn that a whole-carrier offset causes taken out, frequency
+  de-interleaving, depuncturing, K=7 rate-1/4 Viterbi, energy dispersal, CRC. Tested at about 9 dB SNR with a 1.7 kHz
+  offset. Not yet tried on a real multiplex.
+- **DVB-T** is only named (UK TV band, more than 1.8 MHz wide): a multiplex is about 7.6 MHz wide, more than an
+  RTL-SDR's 2.4-3.2 MS/s.
+- **HRPT.** Coarse carrier from an FFT, then a PLL; split-phase bits from the two halves of each bit, with the clock
+  kept by the mid-bit level change; sync on the 60-bit word; channel 2 saved every 10 s.
+- The identifier names DAB, HRPT, DVB-T, Iridium, Inmarsat-C, GPS L1 and HFDL (1800 Bd on HF) by band and sends
+  each to its mode.
 
 Hell and MFSK16 have no automatic rule: their rates are below what the analysis can measure. Choose them by hand.
 

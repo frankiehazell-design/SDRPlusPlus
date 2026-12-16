@@ -12,6 +12,11 @@
 #include "zwave.h"
 #include "sondes.h"
 #include "dstar.h"
+#include "lora.h"
+#include "gps.h"
+#include "dab.h"
+#include "pskburst.h"
+#include "hrpt.h"
 
 namespace util {
     template <class M>
@@ -101,6 +106,33 @@ namespace util {
             { "dstar", "D-STAR headers", "Amateur digital", 48000, 7000, { { "145.6125 MHz", 145.6125e6 }, { "438.4875 MHz", 438.4875e6 } },
               "Callsigns from each transmission's header (MY, UR, repeaters). Voice is not decoded.",
               []() -> std::unique_ptr<Mode> { return std::make_unique<DstarMode>(); } },
+            { "lora_125", "LoRa, 125 kHz", "Meters and sensors", 125000, 125000,
+              { { "868.10 MHz (LoRaWAN)", 868.1e6 }, { "868.30 MHz (LoRaWAN)", 868.3e6 }, { "868.50 MHz (LoRaWAN)", 868.5e6 }, { "433.175 MHz", 433.175e6 } },
+              "LoRa packets: spreading factor, sync word (LoRaWAN, Meshtastic or private), length and airtime. Contents are not decoded.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<LoraMode>(125000.0); } },
+            { "lora_250", "LoRa, 250 kHz (Meshtastic)", "Meters and sensors", 250000, 250000, { { "869.525 MHz (Meshtastic EU)", 869.525e6 } },
+              "Meshtastic's default (LongFast) uses SF11 at 250 kHz.", []() -> std::unique_ptr<Mode> { return std::make_unique<LoraMode>(250000.0); } },
+            { "lora_500", "LoRa, 500 kHz", "Meters and sensors", 500000, 500000, { { "869.525 MHz", 869.525e6 } },
+              "LoRa at 500 kHz bandwidth.", []() -> std::unique_ptr<Mode> { return std::make_unique<LoraMode>(500000.0); } },
+            { "gps", "GPS L1 satellites", "Satellites", 2048000, 2000000, { { "1575.42 MHz", 1575.42e6 } },
+              "Which GPS satellites are heard and how strongly. Needs an active GPS antenna (turn on the bias-tee) and 2.048 MS/s or more.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<GpsMode>(); } },
+            { "dab", "DAB ensemble and stations", "Broadcast", 2048000, 1600000,
+              { { "11D 222.064 MHz", 222.064e6 }, { "12B 225.648 MHz", 225.648e6 }, { "12C 227.360 MHz", 227.360e6 }, { "11B 218.640 MHz", 218.640e6 } },
+              "Names of the multiplex and its stations, from the Fast Information Channel. Audio is not decoded.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<DabMode>(); } },
+            { "iridium", "Iridium bursts", "Satellites", 250000, 250000, { { "1626.27 MHz (ring alert / simplex)", 1626.27e6 } },
+              "Measures Iridium's 25 kBd QPSK bursts (length, rate, offset). Contents are not decoded. Needs an L-band antenna.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<PskBurstMode>("Iridium", 250000.0, 25000.0, false, 4); } },
+            { "inmarsatc", "Inmarsat-C carrier", "Satellites", 9600, 5000, { { "1537.70 MHz", 1537.70e6 } },
+              "Checks an Inmarsat-C land-station carrier: 1200 Bd BPSK, its offset and strength. Messages (SafetyNET) are not decoded. Needs an L-band patch.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<PskBurstMode>("Inmarsat-C", 9600.0, 1200.0, true, 2); } },
+            { "hfdl", "HFDL bursts", "Aviation", 12000, 3000, { { "8.942 MHz", 8.942e6 } },
+              "Measures HFDL's 1800 Bd PSK bursts. Tune the VFO onto the signal (1440 Hz above the USB dial). Needs HF reception.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<PskBurstMode>("HFDL", 12000.0, 1800.0, false, 0); } },
+            { "hrpt", "NOAA HRPT", "Satellites", 2400000, 2400000, { { "1698.0 MHz (NOAA-19)", 1698.0e6 }, { "1707.0 MHz", 1707.0e6 } },
+              "High-resolution NOAA pictures (AVHRR channel 2), saved as utility/hrpt_*.png. Needs a dish or helix that tracks the satellite.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<HrptMode>(); } },
         };
         return m;
     }
