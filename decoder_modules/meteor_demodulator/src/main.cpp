@@ -68,7 +68,7 @@ public:
         }
         if (config.conf[name].contains("liveDecode")) { liveDecode = config.conf[name]["liveDecode"]; }
         if (config.conf[name].contains("showImage")) { showImage = config.conf[name]["showImage"]; }
-        if (config.conf[name].contains("passSave")) { passSave = config.conf[name]["passSave"]; }
+        if (config.conf[name].contains("passSave")) { passSave = (bool)config.conf[name]["passSave"]; }
         config.release();
         updateSaveDir();
         decBuf.resize(2 * STREAM_BUFFER_SIZE);
@@ -223,9 +223,11 @@ private:
             config.conf[name]["showImage"] = showImage;
             config.release(true);
         }
-        if (ImGui::Checkbox(CONCAT("Save each pass, then start afresh##meteor_pass_", name), &passSave)) {
+        bool ps = passSave;
+        if (ImGui::Checkbox(CONCAT("Save each pass, then start afresh##meteor_pass_", name), &ps)) {
+            passSave = ps;
             config.acquire();
-            config.conf[name]["passSave"] = passSave;
+            config.conf[name]["passSave"] = ps;
             config.release(true);
         }
         if (ImGui::IsItemHovered()) { ImGui::SetTooltip("A minute after the signal is lost, save the pictures and clear them for the next pass"); }
@@ -325,7 +327,7 @@ private:
         if (!sawLock || now - lastLocked < std::chrono::seconds(60)) { return; }
         sawLock = false;
         int lines = totalLines();
-        if (lines >= 64 && lines > savedLines) {   // at least 8 strips: not a moment's false lock
+        if (lines >= 8 && lines > savedLines) {   // a weak, short pass is still worth keeping
             std::string dir = getSaveDir();
             auto files = lrptDec.saveAll(genFileName(dir + "/meteor_lrpt_" + fileTag(), ""));
             setStatus("Pass saved: " + std::to_string(files.size()) + " images, " + std::to_string(lines) + " lines, in " + dir);
@@ -568,7 +570,7 @@ private:
     bool showImage = true;
     int view = 0;
     std::atomic<int> savedLines{ 0 };
-    bool passSave = true;   // the DSP thread only reads it
+    std::atomic<bool> passSave{ true };   // set by the GUI, read by the DSP thread
     std::string saveDir;   // guarded by statusMtx
     bool sawLock = false;  // DSP thread only
     uint64_t lastRsOk = 0;
