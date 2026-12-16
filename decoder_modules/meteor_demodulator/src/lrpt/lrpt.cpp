@@ -547,12 +547,19 @@ namespace lrpt {
 
     namespace {
         // The 26 coded symbols of sync word bits 6..31 (they no longer depend on the bits before the sync word),
-        // as +-1 for (G1, G2)
+        // as +-1 for (G1, G2). nrzm: the sync word as Meteor-M2-3 and later send it, differentially coded (NRZ-M:
+        // each bit sent is the data bit XOR the bit sent before it) ahead of the convolutional code. The bit before
+        // the sync word is not known, but the other choice inverts every bit, and so every coded symbol (both code
+        // polynomials have odd weight): a 180 degree turn, which the 8 transforms already cover.
         struct SyncPattern {
             int p1[26], p2[26];
-            SyncPattern() {
+            SyncPattern(bool nrzm) {
                 uint8_t bits[32];
-                for (int i = 0; i < 32; i++) { bits[i] = (ASM >> (31 - i)) & 1; }
+                uint8_t prev = 0;
+                for (int i = 0; i < 32; i++) {
+                    bits[i] = (ASM >> (31 - i)) & 1;
+                    if (nrzm) { bits[i] = prev = (uint8_t)(bits[i] ^ prev); }
+                }
                 std::vector<uint8_t> out;
                 uint8_t st = 0;
                 convEncode(bits, 32, out, st);
@@ -562,9 +569,9 @@ namespace lrpt {
                 }
             }
         };
-        const SyncPattern& syncPattern() {
-            static SyncPattern p;
-            return p;
+        const SyncPattern& syncPattern(bool nrzm) {
+            static SyncPattern plain(false), diff(true);
+            return nrzm ? diff : plain;
         }
         const int MARGIN = 48;   // symbols of Viterbi run-in before a frame and run-out after it
 
@@ -597,8 +604,8 @@ namespace lrpt {
 
     // Sync word correlation for frame start `pos` (symbol of the sync word's first bit) under transform t,
     // and the sum of |soft| over the same symbols
-    static void corrAt(const std::vector<int8_t>& b, size_t pos, int t, int& c, int& mag) {
-        const SyncPattern& P = syncPattern();
+    static void corrAt(const std::vector<int8_t>& b, size_t pos, int t, bool nrzm, int& c, int& mag) {
+        const SyncPattern& P = syncPattern(nrzm);
         c = 0;
         mag = 0;
         for (int k = 0; k < 26; k++) {
@@ -608,43 +615,57 @@ namespace lrpt {
             c += P.p1[k] * i + P.p2[k] * q;
             mag += std::abs(i) + std::abs(q);
         }
+        // Differentially coded, each frame's sync word comes inverted or not, as the last bit before it was sent
+        if (nrzm) { c = std::abs(c); }
     }
 
     bool Decoder::search() {
         // Keep looking a frame further on until there is not enough data left: one look per push would fall behind
         // when pushes are bigger than a frame (decoding a file), and never reach the signal after a fade
-        while (buf_.size() / 2 >= (size_t)(2 * FRAME_BITS + 64)) {
+        while (buf_.size() / 2 >= (size_t)(3 * FRAME_BITS + 64)) {
             if (searchOnce()) { return true; }
         }
         return false;
     }
 
     bool Decoder::searchOnce() {
-        // Over two frames' worth of symbols: the offset and transform where the coded sync word shows up in both
+        // Over three frames' worth of symbols: the offset and transform where the coded sync word shows up in all
+        // three. With two frames and a 0.5 threshold, noise alone locked several times a minute.
         size_t nsym = buf_.size() / 2;
-        if (nsym < (size_t)(2 * FRAME_BITS + 64)) { return false; }
+        if (nsym < (size_t)(3 * FRAME_BITS + 64)) { return false; }
+        // Both ways the sync word may be sent: plain (Meteor-M2) and differentially coded (Meteor-M2-3 on)
         int bestT = 0, bestC = -1 << 30, bestMag = 1;
+        bool bestD = false;
         size_t bestN = 0;
-        for (int t = 0; t < 8; t++) {
-            for (size_t n = 0; n < (size_t)FRAME_BITS; n++) {
-                int c1, m1, c2, m2;
-                corrAt(buf_, n, t, c1, m1);
-                corrAt(buf_, n + FRAME_BITS, t, c2, m2);
-                if (c1 + c2 > bestC) {
-                    bestC = c1 + c2;
-                    bestMag = std::max(1, m1 + m2);
-                    bestT = t;
-                    bestN = n;
+        for (int d = 0; d < 2; d++) {
+            for (int t = 0; t < 8; t++) {
+                for (size_t n = 0; n < (size_t)FRAME_BITS; n++) {
+                    int c1, m1, c2, m2, c3, m3;
+                    corrAt(buf_, n, t, d, c1, m1);
+                    corrAt(buf_, n + FRAME_BITS, t, d, c2, m2);
+                    if (c1 + c2 <= bestC - 2 * 26 * 127) { continue; }   // cannot win even with a perfect third
+                    corrAt(buf_, n + 2 * FRAME_BITS, t, d, c3, m3);
+                    if (c1 + c2 + c3 > bestC) {
+                        bestC = c1 + c2 + c3;
+                        bestMag = std::max(1, m1 + m2 + m3);
+                        bestT = t;
+                        bestD = d;
+                        bestN = n;
+                    }
                 }
             }
         }
-        if ((double)bestC / bestMag < 0.5) {
+        // Noise gives a ratio of about 1/(0.8 sqrt(N)) per try (N = 156 soft values: 0.1); 0.62 is 6 sigma, and a
+        // signal clean enough for Viterbi to work scores 0.7 or more
+        if ((double)bestC / bestMag < 0.62) {
             // Nothing here: drop a frame's worth and wait for more
             buf_.erase(buf_.begin(), buf_.begin() + 2 * FRAME_BITS);
             return false;
         }
         st_.locked = true;
+        st_.locks++;
         st_.transform = bestT;
+        st_.differential = bestD;
         frameStart_ = bestN;
         badRun_ = 0;
         return true;
@@ -666,7 +687,7 @@ namespace lrpt {
             size_t at = frameStart_;
             for (int d = -8; d <= 8; d++) {
                 int c, m;
-                corrAt(buf_, frameStart_ + d, t, c, m);
+                corrAt(buf_, frameStart_ + d, t, st_.differential, c, m);
                 if (c > best) {
                     best = c;
                     bestMag = std::max(1, m);
@@ -708,6 +729,10 @@ namespace lrpt {
         }
         std::vector<uint8_t> bits(n);
         viterbiDecode(soft.data(), n, bits.data());
+        if (st_.differential) {
+            // Undo NRZ-M: data bit = bit received XOR the one before it (the run-in gives the first one its neighbour)
+            for (size_t k = MARGIN + FRAME_BITS - 1; k >= (size_t)MARGIN; k--) { bits[k] ^= bits[k - 1]; }
+        }
         uint8_t frame[FRAME_BYTES];
         for (int b = 0; b < FRAME_BYTES; b++) {
             uint8_t v = 0;

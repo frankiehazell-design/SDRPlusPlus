@@ -52,7 +52,9 @@ namespace lrpt {
     struct Stats {
         uint64_t symbols = 0;
         bool locked = false;
+        uint64_t locks = 0;           // times sync was found
         int transform = -1;           // which of the 8 QPSK rotations/mirrors the signal arrived in
+        bool differential = false;    // sync word found differentially coded (Meteor-M2-3, M2-4): NRZ-M undone
         uint64_t frames = 0, framesBadSync = 0;
         uint64_t rsOk = 0, rsFailed = 0, rsCorrected = 0;   // codewords (4 per frame)
         uint64_t vcdus = 0, packets = 0, packetsBad = 0;

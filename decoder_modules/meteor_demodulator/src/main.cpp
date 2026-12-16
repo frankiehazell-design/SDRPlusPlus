@@ -16,6 +16,7 @@
 
 #include <fstream>
 #include <thread>
+#include <cctype>
 #include <atomic>
 #include <utils/flog.h>
 #include <utils/opengl_include_code.h>
@@ -67,7 +68,9 @@ public:
         }
         if (config.conf[name].contains("liveDecode")) { liveDecode = config.conf[name]["liveDecode"]; }
         if (config.conf[name].contains("showImage")) { showImage = config.conf[name]["showImage"]; }
+        if (config.conf[name].contains("passSave")) { passSave = config.conf[name]["passSave"]; }
         config.release();
+        updateSaveDir();
         decBuf.resize(2 * STREAM_BUFFER_SIZE);
 
         vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, 0, INPUT_SAMPLE_RATE, INPUT_SAMPLE_RATE, INPUT_SAMPLE_RATE, INPUT_SAMPLE_RATE, true);
@@ -164,6 +167,7 @@ private:
                 config.conf[_this->name]["recPath"] = _this->folderSelect.path;
                 config.release(true);
             }
+            _this->updateSaveDir();
         }
 
         if (ImGui::Checkbox(CONCAT("Broken modulation##meteor_rec", _this->name), &_this->brokenModulation)) {
@@ -179,6 +183,7 @@ private:
             config.conf[_this->name]["oqpsk"] = _this->oqpsk;
             config.release(true);
         }
+        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("On for Meteor-M2-3 and M2-4; off for the old Meteor-M2"); }
 
         if (!_this->folderSelect.pathIsValid() && _this->enabled) { style::beginDisabled(); }
 
@@ -218,6 +223,12 @@ private:
             config.conf[name]["showImage"] = showImage;
             config.release(true);
         }
+        if (ImGui::Checkbox(CONCAT("Save each pass, then start afresh##meteor_pass_", name), &passSave)) {
+            config.acquire();
+            config.conf[name]["passSave"] = passSave;
+            config.release(true);
+        }
+        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("A minute after the signal is lost, save the pictures and clear them for the next pass"); }
         lrpt::Stats st = lrptDec.stats();
         if (fileBusy) { ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Decoding file..."); }
         else if (st.locked) { ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.3f, 1.0f), "Frame sync locked"); }
@@ -267,8 +278,8 @@ private:
     // async: write the files on a thread of their own (joined before the next save, a reset or the module's end)
     void saveImages(bool async = false) {
         joinSave();
-        std::string dir = folderSelect.pathIsValid() ? folderSelect.expandString(folderSelect.path) : (std::string)core::args["root"] + "/recordings";
-        std::string prefix = genFileName(dir + "/meteor_lrpt", "");
+        std::string dir = getSaveDir();
+        std::string prefix = genFileName(dir + "/meteor_lrpt_" + fileTag(), "");
         savedLines = totalLines();
         auto job = [this, dir, prefix]() {
             auto files = lrptDec.saveAll(prefix);
@@ -280,6 +291,50 @@ private:
             saveThread = std::thread(job);
         }
         else { job(); }
+    }
+
+    // Where pictures go, kept as a string so the DSP thread can read it (folderSelect belongs to the GUI)
+    void updateSaveDir() {
+        std::string d = folderSelect.pathIsValid() ? folderSelect.expandString(folderSelect.path) : (std::string)core::args["root"] + "/recordings";
+        std::lock_guard<std::mutex> lck(statusMtx);
+        saveDir = d;
+    }
+    std::string getSaveDir() {
+        std::lock_guard<std::mutex> lck(statusMtx);
+        return saveDir;
+    }
+    // The instance name in file names, so two instances (137.1 and 137.9 MHz) never write the same file
+    std::string fileTag() {
+        std::string t;
+        for (char c : name) { t += std::isalnum((unsigned char)c) ? c : '-'; }
+        return t;
+    }
+
+    // DSP thread, decMtx held, after each block: once the satellite has been gone for a minute, save the pass and
+    // start a fresh picture for the next one. For unattended use: SDR++ does not save module state when it exits.
+    void checkPassEnd() {
+        // Good frames, not the lock: a moment's false lock on noise must not keep the pass open
+        auto now = std::chrono::steady_clock::now();
+        uint64_t ok = lrptDec.stats().rsOk;
+        if (ok != lastRsOk) {
+            lastRsOk = ok;
+            lastLocked = now;
+            sawLock = true;
+            return;
+        }
+        if (!sawLock || now - lastLocked < std::chrono::seconds(60)) { return; }
+        sawLock = false;
+        int lines = totalLines();
+        if (lines >= 64 && lines > savedLines) {   // at least 8 strips: not a moment's false lock
+            std::string dir = getSaveDir();
+            auto files = lrptDec.saveAll(genFileName(dir + "/meteor_lrpt_" + fileTag(), ""));
+            setStatus("Pass saved: " + std::to_string(files.size()) + " images, " + std::to_string(lines) + " lines, in " + dir);
+            for (auto& f : files) { flog::info("Meteor LRPT: pass saved {}", f); }
+        }
+        lrptDec.reset();
+        lastRsOk = 0;
+        savedLines = 0;
+        imgDirty = true;
     }
 
     void joinSave() {
@@ -436,6 +491,7 @@ private:
                     _this->decBuf[2 * i + 1] = (int8_t)std::clamp<int>(data[i].im * 84.0f, -127, 127);
                 }
                 _this->lrptDec.push(_this->decBuf.data(), n);
+                if (_this->passSave) { _this->checkPassEnd(); }
             }
         }
         std::lock_guard<std::mutex> lck(_this->recMtx);
@@ -502,7 +558,7 @@ private:
     uint64_t dataWritten = 0;
     std::ofstream recFile;
     bool brokenModulation = false;
-    bool oqpsk = false;
+    bool oqpsk = true;   // Meteor-M2-3 and M2-4 send OQPSK; the old Meteor-M2 sent QPSK
     int8_t* writeBuffer;
 
     // LRPT image decoding
@@ -511,7 +567,12 @@ private:
     bool liveDecode = true;
     bool showImage = true;
     int view = 0;
-    int savedLines = 0;
+    std::atomic<int> savedLines{ 0 };
+    bool passSave = true;   // the DSP thread only reads it
+    std::string saveDir;   // guarded by statusMtx
+    bool sawLock = false;  // DSP thread only
+    uint64_t lastRsOk = 0;
+    std::chrono::steady_clock::time_point lastLocked;
     std::mutex statusMtx;
     std::string imgStatus;   // guarded by statusMtx
     void setStatus(const std::string& v) {

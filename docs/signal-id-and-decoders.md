@@ -547,7 +547,7 @@ Tests: a 4-second scene with NFM voice at 390.9 MHz from 1 to 3 s next to a stea
 
 ### Meteor-M weather pictures (`meteor_demodulator` + `signal_identifier`)
 
-The NOAA satellites that sent APT pictures were switched off in 2025. The Russian Meteor-M N2-3 and N2-4 send digital pictures (LRPT) on 137.900 and 137.100 MHz: QPSK at 72 kBd, about 120 kHz wide.
+The NOAA satellites that sent APT pictures were switched off in 2025. The Russian Meteor-M N2-3 and N2-4 send digital pictures (LRPT) on 137.900 and 137.100 MHz: 72 kBd, about 120 kHz wide. They use OQPSK (Q half a symbol behind I), and differentially code the bits before the convolutional code (NRZ-M). The older Meteor-M2 used plain QPSK.
 
 - The identifier labels a 80–170 kHz signal within 40 kHz of either frequency **Meteor-M LRPT** if its envelope varies like linear modulation (FM and AM-carrier signals are ruled out first). With a 72 kBd symbol rate it is 90% sure. Without one it says **Meteor-M LRPT (likely)** at 55%, below the default auto-record confidence. It offers the Meteor demodulator.
 - The Meteor demodulator can now make pictures itself, not just record soft symbols for another program. Under **LRPT images** in its menu: **Decode live** (on by default), **Show image**, the frame-sync state, frame and packet counts, the share of good frames, and the lines received per channel. **Save images** writes each channel as a grey PNG, plus the usual "2-2-1" colour picture: channel 2 as red and green, channel 1 as blue. **Clear** saves anything not yet saved and starts again. A picture taller than the graphics card allows shows its newest part (the saved files are complete). A `.s` file recorded earlier can be decoded from its path.
@@ -572,6 +572,20 @@ Tests (`decoder_modules/meteor_demodulator/test/lrpt_test.cpp`, all synthetic):
 - In SDR++: a modulated test pass played through the File Source at 137.9 MHz locked and drew the picture in the right place.
 - **Not yet tried on a real satellite pass.**
 
+### Meteor-M2-3 and M2-4: the right modulation, and one picture per pass (`meteor_demodulator`)
+
+Before this fix, an overnight watch (15–16 December 2026) decoded nothing, although Meteor-M2-4 passed three times, the highest at 48°. The demodulator was set for the old Meteor-M2: plain QPSK, no differential coding. Two fixes:
+- **OQPSK is now on by default.** The checkbox's tooltip says which satellites need it.
+- **Differential coding is found by itself.** The frame-sync search looks for the sync word both plain and NRZ-M coded, at all 8 rotations. When it is coded, the decoder XORs each bit after Viterbi with the one before it. Each frame's sync word can arrive inverted, as the last bit before it was sent, so tracking accepts it either way up.
+- **Fewer false locks.** The search now needs the sync word in three frames in a row (it was two), with a stricter threshold. With two frames, noise alone locked several times a minute.
+- **Save each pass, then start afresh** (on by default). A minute after the last good frame, the pass's pictures are saved and cleared for the next one. Needed for unattended runs, because SDR++ does not save module state when it exits. File names include the instance name, so two Meteor decoders never write the same file.
+
+Tests:
+- Differentially coded passes at three rotations decode fully: 100 of 100 codewords, 49 dB.
+- Two minutes of noise give no false locks.
+- In SDR++, a synthetic M2-3-style pass (OQPSK, NRZ-M) through the real demodulator with default settings saved its pictures when the signal went.
+- **Not yet confirmed on a real satellite.**
+
 ### TETRA: what a handset is doing, and which cell (`signal_identifier` + `tetra_decoder`)
 
 A **TETRA uplink** now says what the handset is doing, from its burst timing alone:
@@ -591,7 +605,7 @@ Tests:
 - A burst every frame, every 2nd frame, and half-slot bursts are each described correctly in all or all but one of 4 passes.
 - DMR-timed bursts still give no uplink labels.
 - Cell matching passes for a downlink, an uplink 10 MHz below, an uplink given by SYSINFO, an uplink 45 MHz below at 873 MHz, and an uplink with no decoded cell.
-- **Not yet checked in the app.** The screen was locked, so screenshots came out blank.
+- Checked in SDR++ with a real 392 MHz recording (RTL-SDR, UK). The TETRA decoder locked onto 391.9125 MHz: MCC 234, MNC 78, location area 9756, colour code 15. The identifier then showed that cell under the 391.914 MHz signal. The other carriers said to open the TETRA decoder on them.
 
 ### Unsure answers explained (`signal_identifier`)
 

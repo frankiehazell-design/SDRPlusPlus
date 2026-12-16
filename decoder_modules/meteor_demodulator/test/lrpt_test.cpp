@@ -46,6 +46,8 @@ static uint8_t testPixel(int apid, int x, int y) {
 }
 
 // Builds a pass: S strips of three channels -> packets -> VCDUs -> frames -> coded soft symbols
+static bool buildNrzm = false;   // send the bits differentially coded, as Meteor-M2-3 and M2-4 do
+
 static std::vector<int8_t> buildPass(int strips, const std::vector<int>& apids, int q, double sigma, int channelT, int leadIn,
                                      bool timestamps = true, int jitterMs = 0, uint32_t startMs = 36000000u) {
     // Packets
@@ -135,6 +137,10 @@ static std::vector<int8_t> buildPass(int strips, const std::vector<int>& apids, 
         for (int i = 0; i < 1020; i++) { f[4 + i] = cw[i % 4][i / 4] ^ pn[i]; }
         pushBytes(f, 1024);
     }
+    if (buildNrzm) {
+        uint8_t prev = 1;   // either start works
+        for (auto& b : bits) { b = prev = (uint8_t)(b ^ prev); }
+    }
     std::vector<uint8_t> coded;
     uint8_t st = 0;
     convEncode(bits.data(), bits.size(), coded, st);
@@ -177,9 +183,12 @@ static int decodeFile(const char* path, const char* prefix) {
     return 0;
 }
 
-// A modulated pass for SDR++'s File Source: QPSK at 72 kBd, RRC 0.6, 4 samples per symbol, 1.2 kHz off, with noise
-static int writeWav(const char* path, int strips) {
+// A modulated pass for SDR++'s File Source: QPSK at 72 kBd, RRC 0.6, 4 samples per symbol, 1.2 kHz off, with noise.
+// m23: as Meteor-M2-3 and M2-4 send it, differentially coded and OQPSK (Q half a symbol behind I).
+static int writeWav(const char* path, int strips, bool m23 = false) {
+    buildNrzm = m23;
     auto soft = buildPass(strips, { 64, 65, 68 }, 80, 0.0, 0, 2000);
+    buildNrzm = false;
     const int sps = 4;
     const double fs = 72000.0 * sps, beta = 0.6, PI = 3.14159265358979;
     std::vector<double> h;
@@ -192,13 +201,14 @@ static int writeWav(const char* path, int strips) {
         else { v = (std::sin(PI * t * (1 - beta)) + 4 * beta * t * std::cos(PI * t * (1 + beta))) / (PI * t * (1 - 16 * beta * beta * t * t)); }
         h.push_back(v);
     }
-    size_t nsym = soft.size() / 2, n = nsym * sps + h.size();
+    size_t nsym = soft.size() / 2, n = nsym * sps + h.size() + sps;
+    size_t qDelay = m23 ? sps / 2 : 0;
     std::vector<double> re(n, 0.0), im(n, 0.0);
     for (size_t k = 0; k < nsym; k++) {
         double si = soft[2 * k] > 0 ? 1.0 : -1.0, sq = soft[2 * k + 1] > 0 ? 1.0 : -1.0;
         for (size_t j = 0; j < h.size(); j++) {
             re[k * sps + j] += si * h[j];
-            im[k * sps + j] += sq * h[j];
+            im[k * sps + j + qDelay] += sq * h[j];
         }
     }
     std::normal_distribution<double> g(0.0, 0.08);
@@ -226,7 +236,9 @@ static int writeWav(const char* path, int strips) {
 }
 
 int main(int argc, char** argv) {
-    if (argc > 2 && std::string(argv[1]) == "--wav") { return writeWav(argv[2], argc > 3 ? atoi(argv[3]) : 24); }
+    if (argc > 2 && std::string(argv[1]) == "--wav") {
+        return writeWav(argv[2], argc > 3 ? atoi(argv[3]) : 24, argc > 4 && std::string(argv[4]) == "m23");
+    }
     if (argc > 1) { return decodeFile(argv[1], argc > 2 ? argv[2] : "lrpt"); }
 
     printf("Randomiser\n");
@@ -330,6 +342,34 @@ int main(int argc, char** argv) {
                  t, (unsigned long long)s.frames, (unsigned long long)s.framesBadSync, (unsigned long long)s.rsOk, (unsigned long long)s.rsFailed,
                  (unsigned long long)s.rsCorrected, (unsigned long long)s.packets, strips * 8, worst);
         check(all && s.rsFailed == 0 && worst > 33 && s.spacecraft == 0x9B, m);
+    }
+
+    printf("Differentially coded (Meteor-M2-3, M2-4)\n");
+    for (int t : { 0, 2, 6 }) {
+        buildNrzm = true;
+        auto soft = buildPass(8, { 64, 65, 67 }, 80, 40.0, t, 5000);
+        buildNrzm = false;
+        Decoder d;
+        for (size_t off = 0; off < soft.size() / 2;) {
+            size_t n = std::min<size_t>(soft.size() / 2 - off, 1000 + rng() % 9000);
+            d.push(&soft[2 * off], n);
+            off += n;
+        }
+        Stats s = d.stats();
+        int lines = 0;
+        auto px = d.channel(67, lines);
+        double q = 0;
+        if (lines == 64) {
+            std::vector<uint8_t> ref((size_t)lines * IMAGE_WIDTH);
+            for (int y = 0; y < lines; y++) {
+                for (int x = 0; x < IMAGE_WIDTH; x++) { ref[(size_t)y * IMAGE_WIDTH + x] = testPixel(67, x, y); }
+            }
+            q = psnr(ref.data(), px.data(), ref.size());
+        }
+        char m[200];
+        snprintf(m, sizeof(m), "transform %d: differential %d, %llu frames, RS %llu ok %llu failed, channel 4: %d lines, %.1f dB",
+                 t, (int)s.differential, (unsigned long long)s.frames, (unsigned long long)s.rsOk, (unsigned long long)s.rsFailed, lines, q);
+        check(s.differential && s.rsFailed == 0 && lines == 64 && q > 33, m);
     }
 
     printf("Timing slip\n");
@@ -495,6 +535,22 @@ int main(int argc, char** argv) {
         snprintf(m, sizeof(m), "picture %d lines for %d strips, %d blocks in place, %d misplaced (%llu frames, %llu packets)", lines, strips,
                  ok, bad, (unsigned long long)st.frames, (unsigned long long)st.packets);
         check(lines == strips * 8 && bad == 0 && ok > 3 * (strips - 12) * (IMAGE_WIDTH / 8), m);
+    }
+
+    printf("Two minutes of noise\n");
+    {
+        // 72 kBd for 120 s: no false locks (with two-frame sync search there were several a minute)
+        Decoder d;
+        std::normal_distribution<double> g(0.0, 40.0);
+        std::vector<int8_t> blk(2 * 72000);
+        for (int s2 = 0; s2 < 120; s2++) {
+            for (auto& v : blk) { v = (int8_t)std::clamp((int)std::lround(g(rng)), -127, 127); }
+            d.push(blk.data(), blk.size() / 2);
+        }
+        Stats st = d.stats();
+        char m[120];
+        snprintf(m, sizeof(m), "%llu false locks, %llu good codewords", (unsigned long long)st.locks, (unsigned long long)st.rsOk);
+        check(st.locks == 0 && st.rsOk == 0, m);
     }
 
     printf("Noise only\n");
