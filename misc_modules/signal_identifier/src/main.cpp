@@ -507,7 +507,12 @@ private:
 
     // Open (creating if needed) the decoder module for a signal and tune it there
     static void openDecoder(const sigid::TrackedSignal& s) {
-        const std::string& module = s.cls.decoder;
+        // "utility_decoder:<mode>": one module, many modes
+        std::string module = s.cls.decoder, utilMode;
+        if (module.rfind("utility_decoder:", 0) == 0) {
+            utilMode = module.substr(16);
+            module = "utility_decoder";
+        }
         std::string inst = findInstance(module);
         if (inst.empty()) {
             inst = instanceNameFor(module);
@@ -524,6 +529,10 @@ private:
             int proto = s.cls.label.find("FLEX") != std::string::npos ? 1 : 0;
             core::modComManager.callInterface(inst, PAGER_IFACE_CMD_SET_PROTOCOL, &proto, NULL);
         }
+        if (!utilMode.empty() && core::modComManager.interfaceExists(inst)) {
+            const int UTILITY_DECODER_IFACE_CMD_SET_MODE = 0;
+            core::modComManager.callInterface(inst, UTILITY_DECODER_IFACE_CMD_SET_MODE, &utilMode, NULL);
+        }
         tuner::tune(tuner::TUNER_MODE_NORMAL, inst, s.freqHz);
     }
 
@@ -536,7 +545,9 @@ private:
             { "ism_decoder", "ISM Sensor Decoder" }, { "apt_decoder", "NOAA APT Decoder" }, { "text_decoder", "Text Decoder" },
             { "image_decoder", "SSTV / Fax Decoder" }, { "dsc_decoder", "DSC Decoder" }, { "vdl2_decoder", "VDL2 Decoder" },
             { "beacon406_decoder", "406 MHz Beacon Decoder" }, { "meteor_demodulator", "Meteor Demodulator" },
+            { "utility_decoder", "Utility Decoder" },
         };
+        if (module.rfind("utility_decoder:", 0) == 0) { return "Utility Decoder"; }
         for (const auto& [m, n] : names) {
             if (module == m) { return n; }
         }
@@ -551,7 +562,8 @@ private:
     }
 
     static bool canDecode(const sigid::TrackedSignal& s) {
-        const std::string& d = s.cls.decoder;
+        std::string d = s.cls.decoder;
+        if (d.rfind("utility_decoder:", 0) == 0) { d = "utility_decoder"; }
         return !d.empty() && d.rfind("radio:", 0) != 0 && core::moduleManager.modules.count(d) > 0;
     }
 

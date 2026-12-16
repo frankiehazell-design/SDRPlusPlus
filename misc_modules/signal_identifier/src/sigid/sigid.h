@@ -63,6 +63,10 @@ namespace sigid {
         // Digital voice frame sync found in the FM discriminator (DMR, P25, YSF, NXDN, dPMR), or empty
         std::string syncProtocol;
         int syncHits = 0;
+        // Signalling in the audio of an FM channel: "afsk1200" (1200/1800 Hz data: MDC1200, FleetSync, packet),
+        // "dtmf" (a keypad tone pair), "tone" (one pure tone of a selcall table; audioToneHz says which), or empty
+        std::string audioContent;
+        float audioToneHz = 0.0f;
         // Learned classifier output (filled by classify)
         int learnedFamily = -1;
         float learnedProb = 0.0f;

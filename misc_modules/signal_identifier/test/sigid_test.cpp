@@ -372,6 +372,72 @@ int main(int argc, char** argv) {
         if (!some) { failures++; }
     }
 
+    // Signalling in FM audio, and aviation AM, offered to the Utility Decoder
+    {
+        printf("Utility Decoder signals\n");
+        struct Want {
+            double f;
+            const char* decoder;
+        };
+        auto expect = [&](Analyzer& an, const std::vector<Want>& wants) {
+            for (const auto& w : wants) {
+                sigid::TrackedSignal hit;
+                bool found = false;
+                auto sigs = an.signals();
+                for (const auto& sg : sigs) {
+                    if (std::abs(sg.freqHz - w.f) < 5000) {
+                        hit = sg;
+                        found = true;
+                    }
+                }
+                bool ok = found && hit.cls.decoder == w.decoder;
+                printf("  %s %.4f MHz: %s -> %s (%s)\n", ok ? "ok  " : "FAIL", w.f / 1e6, found ? hit.cls.label.c_str() : "not found",
+                       hit.cls.decoder.c_str(), hit.cls.details.c_str());
+                if (!ok) { failures++; }
+            }
+        };
+        {
+            Analyzer an;
+            Scene s(456.2e6, 0.3);
+            addFm(s, 456.1e6, 0.05, [](double t) { return 1500.0 * (std::sin(2 * PI * 697 * t) + std::sin(2 * PI * 1336 * t)); });
+            addFm(s, 456.2e6, 0.05, [](double t) { return 3000.0 * std::sin(2 * PI * 1060 * t); });
+            std::vector<int> bits(400);
+            for (auto& b : bits) { b = randInt(2); }
+            double ph = 0;
+            std::vector<double> afsk;
+            for (size_t i = 0; i < (size_t)(s.fs * s.dur); i++) {
+                int b = bits[(size_t)(i / s.fs * 1200) % bits.size()];
+                ph += 2 * PI * (b ? 1200.0 : 1800.0) / s.fs;
+                afsk.push_back(std::sin(ph));
+            }
+            addFm(s, 456.3e6, 0.05, [&](double t) { return 3000.0 * afsk[std::min(afsk.size() - 1, (size_t)(t * s.fs))]; });
+            addNfmVoice(s, 456.4e6, 0.05);
+            s.noise(0.005);
+            an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+            expect(an, { { 456.1e6, "utility_decoder:dtmf" }, { 456.2e6, "utility_decoder:selcall" }, { 456.3e6, "utility_decoder:mdc1200" },
+                         { 456.4e6, "radio:NFM" } });
+        }
+        {
+            Analyzer an;
+            Scene s(110.0e6, 0.3);
+            s.add(109.5e6, [](double t) { return cf((float)(0.05 * (1 + 0.2 * std::sin(2 * PI * 90 * t) + 0.2 * std::sin(2 * PI * 150 * t))), 0.0f); });
+            s.noise(0.005);
+            an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+            expect(an, { { 109.5e6, "utility_decoder:ils_loc" } });
+        }
+        {
+            Analyzer an;
+            Scene s(121.5e6, 0.3);
+            s.add(121.5e6, [](double t) {
+                double fr = std::fmod(t * 3.0, 1.0), ph = 2 * PI * (1600 * fr - 600 * fr * fr) / 3.0;
+                return cf((float)(0.05 * (1 + 0.7 * std::sin(ph))), 0.0f);
+            });
+            s.noise(0.005);
+            an.analyze(s.x.data(), s.x.size(), s.fs, s.center);
+            expect(an, { { 121.5e6, "utility_decoder:elt" } });
+        }
+    }
+
     // Naming a TETRA signal's cell from what the TETRA decoder decoded
     {
         printf("TETRA cells\n");

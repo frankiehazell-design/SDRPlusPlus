@@ -206,6 +206,22 @@ namespace sigid {
         bool constEnv = cvExcess < 0.12f;
         bool amCarrier = f.carrierRatio > 0.3f && cvExcess > 0.05f;
 
+        // Aviation AM by frequency, before the carrier checks: an ILS carries only 90/150 Hz tones (and a Morse
+        // ident), so it is narrow and looks almost unmodulated
+        if (f.carrierRatio > 0.3f && bw < 25000.0) {
+            double mhz = fHz / 1e6;
+            int tenth = (int)std::floor(mhz * 10.0 + 1e-6) % 10;
+            if (mhz >= 108.095 && mhz <= 111.955 && (tenth % 2) == 1) {
+                return make("ILS localiser (AM 90/150 Hz)", "108-112 MHz odd tenths, " + bwS, 0.85f, "utility_decoder:ils_loc");
+            }
+            if (mhz >= 329.1 && mhz <= 335.05) {
+                return make("ILS glideslope (AM 90/150 Hz)", "329-335 MHz, " + bwS, 0.8f, "utility_decoder:ils_gs");
+            }
+            if (std::abs(fHz - 121.5e6) < 10e3 || std::abs(fHz - 243.0e6) < 10e3) {
+                return make("121.5/243 MHz emergency (AM)", "ELT swept tone or voice, " + bwS, 0.7f, "utility_decoder:elt");
+            }
+        }
+
         // Nearly all power in one line and a flat envelope: an unmodulated carrier,
         // whatever weak "symbol lines" noise may have produced
         if (f.carrierRatio > 0.8f && cvExcess < 0.05f) {
@@ -244,6 +260,18 @@ namespace sigid {
             if (bw > 80000.0) {
                 std::string d = std::string(f.stereoPilot ? "stereo pilot, " : "") + bwS;
                 return make(f.stereoPilot ? "WFM broadcast (stereo)" : "WFM broadcast", d, broadcastFm(fHz) ? 0.95f : 0.7f, "radio:WFM");
+            }
+            // Signalling heard in the audio (before the symbol rate: a pure audio tone shows a "symbol line")
+            if (bw >= 4000.0 && bw <= 30000.0 && !f.audioContent.empty()) {
+                if (f.audioContent == "dtmf") { return make("NFM + DTMF tones", "keypad tone pair, " + bwS, 0.8f, "utility_decoder:dtmf"); }
+                if (f.audioContent == "tone") {
+                    char t[96];
+                    snprintf(t, sizeof(t), "%.0f Hz tone, ", f.audioToneHz);
+                    return make("NFM + selcall / tone", t + bwS, 0.65f, "utility_decoder:selcall");
+                }
+                if (f.audioContent == "afsk1200") {
+                    return make("NFM + 1200 Bd AFSK (MDC1200 / FleetSync)", "1200/1800 Hz tones, " + bwS, 0.7f, "utility_decoder:mdc1200");
+                }
             }
             if (f.symbolRate > 0.0) { return fskByRate(f, fHz, bwS); }
             if (aptFreq(fHz) && bw >= 25000.0 && bw <= 60000.0) {

@@ -406,6 +406,75 @@ namespace sigid {
         }
     }
 
+    // What the audio of an FM channel carries, from the discriminator's spectrum: data tones, a DTMF pair or one
+    // selcall-type tone. Shares are of the audio energy between 300 and 3000 Hz.
+    static void audioContent(const std::vector<float>& fi, double fs, Features& f) {
+        auto spec = realSpectrum(fi);
+        if (spec.size() < 256) { return; }
+        double binHz = fs / (2.0 * spec.size());
+        if (binHz > 25.0) { return; }
+        auto band = [&](double lo, double hi) {
+            double e = 0.0;
+            for (size_t i = (size_t)std::max(1.0, lo / binHz); i <= (size_t)(hi / binHz) && i < spec.size(); i++) { e += (double)spec[i] * spec[i]; }
+            return e;
+        };
+        double total = band(300, 3000);
+        if (total <= 0) { return; }
+        // The strongest lines (a line: a peak 3 bins wide holding its energy)
+        struct Line {
+            double hz, share;
+        };
+        std::vector<Line> lines;
+        std::vector<char> used(spec.size(), 0);
+        for (int k = 0; k < 3; k++) {
+            size_t best = 0;
+            float bv = 0;
+            for (size_t i = (size_t)(300 / binHz); i < spec.size() && i * binHz <= 3000; i++) {
+                if (!used[i] && spec[i] > bv) {
+                    bv = spec[i];
+                    best = i;
+                }
+            }
+            if (!best) { break; }
+            double e = 0, wsum = 0;
+            for (size_t i = best - 2; i <= best + 2 && i < spec.size(); i++) {
+                double p = (double)spec[i] * spec[i];
+                e += p;
+                wsum += p * i;
+                used[i] = 1;
+            }
+            lines.push_back({ wsum / std::max(1e-30, e) * binHz, e / total });
+        }
+        static const double row[4] = { 697, 770, 852, 941 }, col[4] = { 1209, 1336, 1477, 1633 };
+        auto nearAny = [](double hz, const double* t, int n, double tol) {
+            for (int i = 0; i < n; i++) {
+                if (std::abs(hz - t[i]) < t[i] * tol) { return true; }
+            }
+            return false;
+        };
+        if (lines.size() >= 2) {
+            double a = std::min(lines[0].hz, lines[1].hz), b = std::max(lines[0].hz, lines[1].hz);
+            if (lines[0].share + lines[1].share > 0.6 && nearAny(a, row, 4, 0.02) && nearAny(b, col, 4, 0.02)) {
+                f.audioContent = "dtmf";
+                return;
+            }
+        }
+        if (!lines.empty() && lines[0].share > 0.6) {
+            // Every tone of the ZVEI, CCIR and EEA tables
+            static const double sel[] = { 680, 740, 810, 825, 885, 930, 970, 991, 1055, 1060, 1124, 1160, 1197, 1270, 1275, 1358,
+                                          1400, 1446, 1530, 1540, 1640, 1670, 1747, 1750, 1830, 1860, 1981, 2000, 2110, 2200, 2247,
+                                          2400, 2600, 2800 };
+            if (nearAny(lines[0].hz, sel, (int)(sizeof(sel) / sizeof(sel[0])), 0.008)) {
+                f.audioContent = "tone";
+                f.audioToneHz = (float)lines[0].hz;
+                return;
+            }
+        }
+        // 1200 Bd AFSK: nearly all the audio between 1000 and 2000 Hz, with energy at both tones
+        double mid = band(1000, 2000), m = band(1100, 1300), s = band(1700, 1900);
+        if (mid > 0.75 * total && m > 0.12 * total && s > 0.12 * total) { f.audioContent = "afsk1200"; }
+    }
+
     Features extractFeatures(const std::vector<cf>& chAll, double fs, const Detection& det) {
         Features f;
         f.bandwidthHz = det.bandwidthHz;
@@ -508,6 +577,7 @@ namespace sigid {
         f.fmDeviationHz = (float)std::sqrt(fiSum2 / fi.size());
         chirpMetric(fi, fs, det.bandwidthHz, f);
         voiceSync(fi, fs, det.bandwidthHz, f);
+        if (det.bandwidthHz >= 4000.0 && det.bandwidthHz <= 30000.0 && f.syncProtocol.empty()) { audioContent(fi, fs, f); }
         {
             double m2 = fiSum2 / fi.size(), m4 = 0.0;
             for (float v : fi) { m4 += (double)v * v * v * v; }
