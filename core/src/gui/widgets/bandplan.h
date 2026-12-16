@@ -6,12 +6,30 @@
 using nlohmann::json;
 
 namespace bandplan {
+    // level 0: a whole band ("2m"); level 1: a segment inside it ("SSB and CW"), drawn on a second row when zoomed in
     struct Band_t {
         std::string name;
         std::string type;
         double start;
         double end;
+        int level = 0;
+        std::string mode;       // demodulator to select when clicked: NFM, WFM, AM, DSB, USB, CW, LSB, RAW; empty = leave it
+        double bandwidth = 0;   // Hz; 0 = leave it
+        std::string notes;
     };
+
+    // One frequency: a calling channel, beacon, APRS, a satellite downlink... drawn as a tick on the third row
+    struct Marker_t {
+        std::string name;
+        std::string type;
+        double frequency;
+        std::string mode;
+        double bandwidth = 0;
+        std::string notes;
+    };
+
+    void to_json(json& j, const Marker_t& m);
+    void from_json(const json& j, Marker_t& m);
 
     void to_json(json& j, const Band_t& b);
     void from_json(const json& j, Band_t& b);
@@ -22,7 +40,9 @@ namespace bandplan {
         std::string countryCode;
         std::string authorName;
         std::string authorURL;
+        std::string region;   // "IARU Region 1/2/3" or "Worldwide": the settings filter plans by it
         std::vector<Band_t> bands;
+        std::vector<Marker_t> markers;
     };
 
     void to_json(json& j, const BandPlan_t& b);
@@ -44,4 +64,9 @@ namespace bandplan {
     extern std::vector<std::string> bandplanNames;
     extern std::string bandplanNameTxt;
     extern std::map<std::string, BandPlanColor_t> colorTable;
+    BandPlanColor_t colorFor(const std::string& type);
+    // Demodulator index for a mode name (the radio module's order), -1 when unknown
+    int demodIndex(const std::string& mode);
+    extern const char* regionNames[];   // "All regions", "IARU Region 1", ...; null terminated
+    int regionIndex(const std::string& region);
 };

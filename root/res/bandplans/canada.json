@@ -2,266 +2,2715 @@
   "name": "Canada",
   "country_name": "Canada",
   "country_code": "CA",
-  "author_name": "Cam VE3KCN",
-  "author_url": "https://github.com/CamK06/",
+  "region": "IARU Region 2",
+  "author_name": "SDR++ band plan generator (tools/make_bandplans.py)",
+  "author_url": "https://github.com/frankiehazell-design/SDRPlusPlus",
   "bands": [
     {
-      "name": "2200m Ham Band",
+      "name": "VLF/LF utilities",
+      "type": "utility",
+      "start": 9000,
+      "end": 148500,
+      "notes": "Navy transmitters, time signals"
+    },
+    {
+      "name": "2200m",
       "type": "amateur",
       "start": 135700,
-      "end": 137800
+      "end": 137800,
+      "mode": "CW",
+      "bandwidth": 200
     },
     {
-      "name": "630m Ham Band",
+      "name": "NDB",
+      "type": "navigation",
+      "start": 190000,
+      "end": 526500,
+      "mode": "AM",
+      "bandwidth": 3000,
+      "notes": "Aeronautical non-directional beacons: Morse idents"
+    },
+    {
+      "name": "630m",
       "type": "amateur",
       "start": 472000,
-      "end": 479000
+      "end": 479000,
+      "mode": "CW",
+      "bandwidth": 200
     },
     {
-      "name": "Mediumwave Broadcast",
+      "name": "AM Broadcast",
       "type": "broadcast",
       "start": 530000,
-      "end": 1700000
+      "end": 1700000,
+      "mode": "AM",
+      "bandwidth": 10000
     },
     {
-      "name": "160m Ham Band",
+      "name": "160m",
       "type": "amateur",
       "start": 1800000,
       "end": 2000000
     },
     {
-      "name": "Shortwave Broadcast",
+      "name": "120m Broadcast",
       "type": "broadcast",
       "start": 2300000,
-      "end": 2468000
+      "end": 2495000,
+      "mode": "AM",
+      "bandwidth": 10000,
+      "notes": "Shortwave broadcasting, AM (some DRM)"
     },
     {
-      "name": "Shortwave Broadcast",
+      "name": "Aero HF",
+      "type": "aviation",
+      "start": 2850000,
+      "end": 3025000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aeronautical mobile (route): oceanic HF voice, HFDL, Selcal"
+    },
+    {
+      "name": "90m Broadcast",
       "type": "broadcast",
       "start": 3200000,
-      "end": 3400000
+      "end": 3400000,
+      "mode": "AM",
+      "bandwidth": 10000,
+      "notes": "Shortwave broadcasting, AM (some DRM)"
     },
     {
-      "name": "80m Ham Band",
+      "name": "Aero HF",
+      "type": "aviation",
+      "start": 3400000,
+      "end": 3500000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aeronautical mobile (route): oceanic HF voice, HFDL, Selcal"
+    },
+    {
+      "name": "80m",
       "type": "amateur",
       "start": 3500000,
       "end": 4000000
     },
     {
-      "name": "Shortwave Broadcast",
+      "name": "Maritime HF",
+      "type": "marine",
+      "start": 4063000,
+      "end": 4438000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Maritime mobile: ship-shore voice, DSC, NAVTEX, weather fax"
+    },
+    {
+      "name": "Aero HF",
+      "type": "aviation",
+      "start": 4650000,
+      "end": 4700000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aeronautical mobile (route): oceanic HF voice, HFDL, Selcal"
+    },
+    {
+      "name": "60m Broadcast",
       "type": "broadcast",
       "start": 4750000,
-      "end": 5060000
+      "end": 5060000,
+      "mode": "AM",
+      "bandwidth": 10000,
+      "notes": "Shortwave broadcasting, AM (some DRM)"
     },
     {
-      "name": "60m Ham Band",
+      "name": "60m",
       "type": "amateur",
-      "start": 5351000,
-      "end": 5366000
+      "start": 5330500,
+      "end": 5406500,
+      "mode": "USB",
+      "bandwidth": 2700,
+      "notes": "Five channels plus 5351.5-5366.5 (USB dial frequencies)"
     },
     {
-      "name": "Shortwave Broadcast",
+      "name": "Aero HF",
+      "type": "aviation",
+      "start": 5450000,
+      "end": 5680000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aeronautical mobile (route): oceanic HF voice, HFDL, Selcal"
+    },
+    {
+      "name": "49m Broadcast",
       "type": "broadcast",
       "start": 5900000,
-      "end": 6200000
+      "end": 6200000,
+      "mode": "AM",
+      "bandwidth": 10000,
+      "notes": "Shortwave broadcasting, AM (some DRM)"
     },
     {
-      "name": "40m Ham Band",
+      "name": "Maritime HF",
+      "type": "marine",
+      "start": 6200000,
+      "end": 6525000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Maritime mobile: ship-shore voice, DSC, NAVTEX, weather fax"
+    },
+    {
+      "name": "Aero HF",
+      "type": "aviation",
+      "start": 6525000,
+      "end": 6685000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aeronautical mobile (route): oceanic HF voice, HFDL, Selcal"
+    },
+    {
+      "name": "40m",
       "type": "amateur",
       "start": 7000000,
       "end": 7300000
     },
     {
-      "name": "Shortwave Broadcast",
+      "name": "41m Broadcast",
       "type": "broadcast",
       "start": 7300000,
-      "end": 7450000
+      "end": 7450000,
+      "mode": "AM",
+      "bandwidth": 10000,
+      "notes": "Shortwave broadcasting, AM (some DRM)"
     },
     {
-      "name": "Shortwave Broadcast",
+      "name": "Maritime HF",
+      "type": "marine",
+      "start": 8195000,
+      "end": 8815000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Maritime mobile: ship-shore voice, DSC, NAVTEX, weather fax"
+    },
+    {
+      "name": "Aero HF",
+      "type": "aviation",
+      "start": 8815000,
+      "end": 8965000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aeronautical mobile (route): oceanic HF voice, HFDL, Selcal"
+    },
+    {
+      "name": "31m Broadcast",
       "type": "broadcast",
       "start": 9400000,
-      "end": 9900000
+      "end": 9900000,
+      "mode": "AM",
+      "bandwidth": 10000,
+      "notes": "Shortwave broadcasting, AM (some DRM)"
     },
     {
-      "name": "30m Ham Band",
+      "name": "Aero HF",
+      "type": "aviation",
+      "start": 10005000,
+      "end": 10100000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aeronautical mobile (route): oceanic HF voice, HFDL, Selcal"
+    },
+    {
+      "name": "30m",
       "type": "amateur",
       "start": 10100000,
-      "end": 10150000
+      "end": 10150000,
+      "mode": "CW",
+      "bandwidth": 500,
+      "notes": "CW and data only"
     },
     {
-      "name": "Shortwave Broadcast",
+      "name": "Aero HF",
+      "type": "aviation",
+      "start": 11275000,
+      "end": 11400000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aeronautical mobile (route): oceanic HF voice, HFDL, Selcal"
+    },
+    {
+      "name": "25m Broadcast",
       "type": "broadcast",
       "start": 11600000,
-      "end": 12100000
+      "end": 12100000,
+      "mode": "AM",
+      "bandwidth": 10000,
+      "notes": "Shortwave broadcasting, AM (some DRM)"
     },
     {
-      "name": "Shortwave Broadcast",
+      "name": "Maritime HF",
+      "type": "marine",
+      "start": 12230000,
+      "end": 13200000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Maritime mobile: ship-shore voice, DSC, NAVTEX, weather fax"
+    },
+    {
+      "name": "Aero HF",
+      "type": "aviation",
+      "start": 13260000,
+      "end": 13360000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aeronautical mobile (route): oceanic HF voice, HFDL, Selcal"
+    },
+    {
+      "name": "22m Broadcast",
       "type": "broadcast",
       "start": 13570000,
-      "end": 13870000
+      "end": 13870000,
+      "mode": "AM",
+      "bandwidth": 10000,
+      "notes": "Shortwave broadcasting, AM (some DRM)"
     },
     {
-      "name": "20m Ham Band",
+      "name": "20m",
       "type": "amateur",
       "start": 14000000,
       "end": 14350000
     },
     {
-      "name": "Shortwave Broadcast",
+      "name": "19m Broadcast",
       "type": "broadcast",
       "start": 15100000,
-      "end": 15800000
+      "end": 15800000,
+      "mode": "AM",
+      "bandwidth": 10000,
+      "notes": "Shortwave broadcasting, AM (some DRM)"
     },
     {
-      "name": "Shortwave Broadcast",
+      "name": "Maritime HF",
+      "type": "marine",
+      "start": 16360000,
+      "end": 17410000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Maritime mobile: ship-shore voice, DSC, NAVTEX, weather fax"
+    },
+    {
+      "name": "16m Broadcast",
       "type": "broadcast",
       "start": 17480000,
-      "end": 17900000
+      "end": 17900000,
+      "mode": "AM",
+      "bandwidth": 10000,
+      "notes": "Shortwave broadcasting, AM (some DRM)"
     },
     {
-      "name": "17m Ham Band",
+      "name": "Aero HF",
+      "type": "aviation",
+      "start": 17900000,
+      "end": 17970000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aeronautical mobile (route): oceanic HF voice, HFDL, Selcal"
+    },
+    {
+      "name": "17m",
       "type": "amateur",
       "start": 18068000,
       "end": 18168000
     },
     {
-      "name": "Shortwave Broadcast",
-      "type": "broadcast",
-      "start": 18900000,
-      "end": 19020000
+      "name": "Maritime HF",
+      "type": "marine",
+      "start": 18780000,
+      "end": 18900000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Maritime mobile: ship-shore voice, DSC, NAVTEX, weather fax"
     },
     {
-      "name": "15m Ham Band",
+      "name": "15m Broadcast",
+      "type": "broadcast",
+      "start": 18900000,
+      "end": 19020000,
+      "mode": "AM",
+      "bandwidth": 10000,
+      "notes": "Shortwave broadcasting, AM (some DRM)"
+    },
+    {
+      "name": "Maritime HF",
+      "type": "marine",
+      "start": 19680000,
+      "end": 19800000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Maritime mobile: ship-shore voice, DSC, NAVTEX, weather fax"
+    },
+    {
+      "name": "15m",
       "type": "amateur",
       "start": 21000000,
       "end": 21450000
     },
     {
-      "name": "Shortwave Broadcast",
+      "name": "13m Broadcast",
       "type": "broadcast",
       "start": 21450000,
-      "end": 21850000
+      "end": 21850000,
+      "mode": "AM",
+      "bandwidth": 10000,
+      "notes": "Shortwave broadcasting, AM (some DRM)"
     },
     {
-      "name": "12m Ham Band",
+      "name": "Aero HF",
+      "type": "aviation",
+      "start": 21924000,
+      "end": 22000000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aeronautical mobile (route): oceanic HF voice, HFDL, Selcal"
+    },
+    {
+      "name": "Maritime HF",
+      "type": "marine",
+      "start": 22000000,
+      "end": 22855000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Maritime mobile: ship-shore voice, DSC, NAVTEX, weather fax"
+    },
+    {
+      "name": "12m",
       "type": "amateur",
       "start": 24890000,
       "end": 24990000
     },
     {
-      "name": "Shortwave Broadcast",
+      "name": "Maritime HF",
+      "type": "marine",
+      "start": 25070000,
+      "end": 25210000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Maritime mobile: ship-shore voice, DSC, NAVTEX, weather fax"
+    },
+    {
+      "name": "11m Broadcast",
       "type": "broadcast",
       "start": 25670000,
-      "end": 26100000
+      "end": 26100000,
+      "mode": "AM",
+      "bandwidth": 10000,
+      "notes": "Shortwave broadcasting, AM (some DRM)"
     },
     {
-      "name": "CB",
-      "type": "amateur",
-      "start": 26960000,
-      "end": 27410000
+      "name": "Maritime HF",
+      "type": "marine",
+      "start": 26100000,
+      "end": 26175000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Maritime mobile: ship-shore voice, DSC, NAVTEX, weather fax"
     },
     {
-      "name": "10m Ham Band",
+      "name": "CB 27 MHz",
+      "type": "land_mobile",
+      "start": 26965000,
+      "end": 27405000,
+      "mode": "AM",
+      "bandwidth": 8000,
+      "notes": "Citizens band, 40 channels (FM in Europe, AM/SSB elsewhere)"
+    },
+    {
+      "name": "10m",
       "type": "amateur",
       "start": 28000000,
-      "end": 29750000
+      "end": 29700000
     },
     {
-      "name": "6m Ham Band",
+      "name": "6m",
       "type": "amateur",
       "start": 50000000,
       "end": 54000000
     },
     {
-      "name": "TV Channels 2-4",
+      "name": "TV VHF low",
       "type": "broadcast",
       "start": 54000000,
-      "end": 72000000
+      "end": 88000000,
+      "mode": "RAW",
+      "notes": "ATSC TV channels 2-6"
     },
     {
       "name": "FM Broadcast",
       "type": "broadcast",
-      "start": 76000000,
-      "end": 108000000
+      "start": 88000000,
+      "end": 108000000,
+      "mode": "WFM",
+      "bandwidth": 200000,
+      "notes": "FM radio (HD Radio sidebands on many)"
     },
     {
-      "name": "Air Band VOR/ILS",
-      "type": "aviation",
+      "name": "Aero Nav",
+      "type": "navigation",
       "start": 108000000,
-      "end": 117000000
+      "end": 117975000,
+      "mode": "AM",
+      "bandwidth": 25000,
+      "notes": "ILS localisers (108-112 MHz, odd tenths) and VORs; Utility Decoder: ILS"
     },
     {
-      "name": "Air Band Voice",
+      "name": "Airband",
       "type": "aviation",
-      "start": 117000000,
-      "end": 137000000
+      "start": 118000000,
+      "end": 137000000,
+      "mode": "AM",
+      "bandwidth": 8330,
+      "notes": "Civil air traffic control, AM, 25 and 8.33 kHz channels"
     },
     {
-      "name": "2m Ham Band",
+      "name": "Weather sats",
+      "type": "weather",
+      "start": 137000000,
+      "end": 138000000,
+      "mode": "NFM",
+      "bandwidth": 40000,
+      "notes": "Polar orbiting weather satellites (NOAA APT, Meteor LRPT)"
+    },
+    {
+      "name": "2m",
       "type": "amateur",
       "start": 144000000,
       "end": 148000000
     },
     {
-      "name": "Weatheradio",
-      "type": "broadcast",
-      "start": 162400000,
-      "end": 162700000
+      "name": "Land mobile VHF",
+      "type": "land_mobile",
+      "start": 150800000,
+      "end": 162000000,
+      "mode": "NFM",
+      "bandwidth": 12500,
+      "notes": "Public safety, business, MURS (P25, DMR, NXDN, analogue)"
     },
     {
-      "name": "TV Channels 7-13",
+      "name": "Marine VHF",
+      "type": "marine",
+      "start": 156000000,
+      "end": 162025000,
+      "mode": "NFM",
+      "bandwidth": 16000,
+      "notes": "Maritime VHF, 25 kHz channels"
+    },
+    {
+      "name": "NOAA Weather",
+      "type": "weather",
+      "start": 162400000,
+      "end": 162550000,
+      "mode": "NFM",
+      "bandwidth": 12500,
+      "notes": "NOAA Weather Radio (SAME alerts)"
+    },
+    {
+      "name": "TV VHF high",
       "type": "broadcast",
       "start": 174000000,
-      "end": 216000000
+      "end": 216000000,
+      "mode": "RAW",
+      "notes": "ATSC TV channels 7-13"
     },
     {
-      "name": "1.25m Ham Band",
+      "name": "1.25m",
       "type": "amateur",
       "start": 222000000,
       "end": 225000000
     },
     {
-      "name": "70cm Ham Band",
+      "name": "Military air",
+      "type": "military",
+      "start": 225000000,
+      "end": 400000000,
+      "mode": "AM",
+      "bandwidth": 25000,
+      "notes": "Military aviation UHF (AM)"
+    },
+    {
+      "name": "Radiosondes",
+      "type": "weather",
+      "start": 400150000,
+      "end": 406000000,
+      "mode": "NFM",
+      "bandwidth": 12000,
+      "notes": "Weather balloon sondes (RS41, M10/M20, DFM, iMet); radiosonde decoders"
+    },
+    {
+      "name": "406 beacons",
+      "type": "emergency",
+      "start": 406000000,
+      "end": 406100000,
+      "mode": "RAW",
+      "bandwidth": 3000,
+      "notes": "COSPAS-SARSAT distress beacons (EPIRB, PLB, ELT); beacon decoder"
+    },
+    {
+      "name": "70cm",
       "type": "amateur",
-      "start": 430000000,
+      "start": 420000000,
       "end": 450000000
     },
     {
-      "name": "TV Channels 14-36",
+      "name": "Land mobile UHF",
+      "type": "land_mobile",
+      "start": 450000000,
+      "end": 470000000,
+      "mode": "NFM",
+      "bandwidth": 12500,
+      "notes": "Business, public safety"
+    },
+    {
+      "name": "FRS/GMRS",
+      "type": "land_mobile",
+      "start": 462550000,
+      "end": 467725000,
+      "mode": "NFM",
+      "bandwidth": 12500,
+      "notes": "Licence-free FRS/GMRS (2 W)"
+    },
+    {
+      "name": "TV UHF",
       "type": "broadcast",
       "start": 470000000,
-      "end": 608000000
+      "end": 608000000,
+      "mode": "RAW",
+      "notes": "ATSC TV channels 14-36 (6 MHz each)"
     },
     {
-      "name": "TV Channels 38-51",
-      "type": "broadcast",
-      "start": 614000000,
-      "end": 806000000
+      "name": "700 MHz PS",
+      "type": "land_mobile",
+      "start": 769000000,
+      "end": 775000000,
+      "mode": "RAW",
+      "bandwidth": 12500,
+      "notes": "Public safety narrowband (P25)"
     },
     {
-      "name": "Trunked Mobile",
-      "type": "broadcast",
-      "start": 806000000,
-      "end": 890000000
+      "name": "800 MHz trunking",
+      "type": "land_mobile",
+      "start": 851000000,
+      "end": 869000000,
+      "mode": "NFM",
+      "bandwidth": 12500,
+      "notes": "Trunked public safety and business"
     },
     {
-      "name": "33cm Ham Band",
+      "name": "Cellular 850",
+      "type": "cellular",
+      "start": 869000000,
+      "end": 894000000
+    },
+    {
+      "name": "33cm",
       "type": "amateur",
       "start": 902000000,
-      "end": 928000000
+      "end": 928000000,
+      "notes": "Shared with ISM"
     },
     {
-      "name": "23cm Ham Band",
+      "name": "ISM 902",
+      "type": "ism",
+      "start": 902000000,
+      "end": 928000000,
+      "mode": "RAW",
+      "bandwidth": 125000,
+      "notes": "LoRa US915, meters, Z-Wave 908.42"
+    },
+    {
+      "name": "DME/TACAN",
+      "type": "navigation",
+      "start": 960000000,
+      "end": 1164000000,
+      "mode": "RAW",
+      "notes": "Aircraft distance measuring, secondary radar"
+    },
+    {
+      "name": "GNSS L5/E5",
+      "type": "navigation",
+      "start": 1164000000,
+      "end": 1215000000
+    },
+    {
+      "name": "GNSS L2",
+      "type": "navigation",
+      "start": 1215000000,
+      "end": 1240000000
+    },
+    {
+      "name": "23cm",
       "type": "amateur",
       "start": 1240000000,
       "end": 1300000000
     },
     {
-      "name": "13cm Ham Band",
+      "name": "Radio astronomy",
+      "type": "radio_astronomy",
+      "start": 1400000000,
+      "end": 1427000000,
+      "mode": "RAW",
+      "notes": "Protected: no transmissions"
+    },
+    {
+      "name": "Inmarsat",
+      "type": "satellite",
+      "start": 1525000000,
+      "end": 1559000000,
+      "mode": "RAW",
+      "bandwidth": 5000,
+      "notes": "L-band mobile satellite downlinks (needs an L-band patch)"
+    },
+    {
+      "name": "GNSS L1",
+      "type": "navigation",
+      "start": 1559000000,
+      "end": 1610000000,
+      "mode": "RAW",
+      "bandwidth": 2000000,
+      "notes": "GPS, Galileo, BeiDou, GLONASS: needs an active antenna (bias-tee)"
+    },
+    {
+      "name": "Iridium",
+      "type": "satellite",
+      "start": 1616000000,
+      "end": 1626500000,
+      "mode": "RAW",
+      "bandwidth": 40000,
+      "notes": "Iridium satellite phones and pagers (25 kBd QPSK bursts)"
+    },
+    {
+      "name": "Met sats L-band",
+      "type": "weather",
+      "start": 1690000000,
+      "end": 1710000000,
+      "mode": "RAW",
+      "bandwidth": 2400000,
+      "notes": "HRPT / AHRPT downlinks: needs a tracking dish"
+    },
+    {
+      "name": "13cm",
       "type": "amateur",
       "start": 2300000000,
       "end": 2450000000
+    },
+    {
+      "name": "ISM 2.4 GHz",
+      "type": "ism",
+      "start": 2400000000,
+      "end": 2483500000,
+      "mode": "RAW",
+      "notes": "Wi-Fi, Bluetooth, microwave ovens"
+    },
+    {
+      "name": "QO-100",
+      "type": "satellite",
+      "start": 10489500000,
+      "end": 10500000000,
+      "mode": "USB",
+      "bandwidth": 2700,
+      "notes": "Es'hail-2 amateur transponders (needs a dish and LNB)"
+    },
+    {
+      "name": "CW/digital",
+      "type": "cw",
+      "start": 1800000,
+      "end": 1843000,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "Phone",
+      "type": "ssb",
+      "start": 1843000,
+      "end": 2000000,
+      "level": 1,
+      "mode": "LSB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "CW",
+      "type": "cw",
+      "start": 3500000,
+      "end": 3570000,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "RTTY/data",
+      "type": "digital",
+      "start": 3570000,
+      "end": 3600000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "Phone",
+      "type": "ssb",
+      "start": 3600000,
+      "end": 4000000,
+      "level": 1,
+      "mode": "LSB",
+      "bandwidth": 2700,
+      "notes": "75m phone"
+    },
+    {
+      "name": "CW",
+      "type": "cw",
+      "start": 7000000,
+      "end": 7040000,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "RTTY/data",
+      "type": "digital",
+      "start": 7040000,
+      "end": 7125000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "Phone",
+      "type": "ssb",
+      "start": 7125000,
+      "end": 7300000,
+      "level": 1,
+      "mode": "LSB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "CW",
+      "type": "cw",
+      "start": 10100000,
+      "end": 10130000,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "RTTY/data",
+      "type": "digital",
+      "start": 10130000,
+      "end": 10150000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "CW",
+      "type": "cw",
+      "start": 14000000,
+      "end": 14070000,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "RTTY/data",
+      "type": "digital",
+      "start": 14070000,
+      "end": 14099500,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "Beacons",
+      "type": "beacon",
+      "start": 14099500,
+      "end": 14100500,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "CW/data",
+      "type": "digital",
+      "start": 14100500,
+      "end": 14150000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "Phone",
+      "type": "ssb",
+      "start": 14150000,
+      "end": 14350000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "CW/data",
+      "type": "cw",
+      "start": 18068000,
+      "end": 18110000,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "Phone",
+      "type": "ssb",
+      "start": 18110000,
+      "end": 18168000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "CW/data",
+      "type": "cw",
+      "start": 21000000,
+      "end": 21200000,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "Phone",
+      "type": "ssb",
+      "start": 21200000,
+      "end": 21450000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "CW/data",
+      "type": "cw",
+      "start": 24890000,
+      "end": 24930000,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "Phone",
+      "type": "ssb",
+      "start": 24930000,
+      "end": 24990000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "CW/data",
+      "type": "cw",
+      "start": 28000000,
+      "end": 28200000,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "Beacons",
+      "type": "beacon",
+      "start": 28200000,
+      "end": 28300000,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "Phone",
+      "type": "ssb",
+      "start": 28300000,
+      "end": 29000000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "AM",
+      "type": "ssb",
+      "start": 29000000,
+      "end": 29200000,
+      "level": 1,
+      "mode": "AM",
+      "bandwidth": 6000
+    },
+    {
+      "name": "Satellite",
+      "type": "satellite",
+      "start": 29300000,
+      "end": 29510000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "FM rpt in",
+      "type": "repeater",
+      "start": 29520000,
+      "end": 29590000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 10000
+    },
+    {
+      "name": "FM simplex",
+      "type": "fm",
+      "start": 29590000,
+      "end": 29620000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 10000
+    },
+    {
+      "name": "FM rpt out",
+      "type": "repeater",
+      "start": 29620000,
+      "end": 29690000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 10000
+    },
+    {
+      "name": "CW/beacons",
+      "type": "cw",
+      "start": 50000000,
+      "end": 50100000,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "SSB/CW",
+      "type": "ssb",
+      "start": 50100000,
+      "end": 50300000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "All modes",
+      "type": "all_modes",
+      "start": 50300000,
+      "end": 50600000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 2700,
+      "notes": "Non-FM; digital weak signal"
+    },
+    {
+      "name": "Digital",
+      "type": "data",
+      "start": 50600000,
+      "end": 50800000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 12500
+    },
+    {
+      "name": "RC",
+      "type": "data",
+      "start": 50800000,
+      "end": 51000000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 12500,
+      "notes": "Radio control"
+    },
+    {
+      "name": "FM",
+      "type": "fm",
+      "start": 51000000,
+      "end": 52000000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000,
+      "notes": "Repeaters and simplex"
+    },
+    {
+      "name": "FM repeaters",
+      "type": "repeater",
+      "start": 52000000,
+      "end": 54000000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000,
+      "notes": "Repeaters (1 MHz shift) and simplex"
+    },
+    {
+      "name": "EME CW",
+      "type": "cw",
+      "start": 144000000,
+      "end": 144050000,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "CW",
+      "type": "cw",
+      "start": 144050000,
+      "end": 144100000,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "SSB/CW",
+      "type": "ssb",
+      "start": 144100000,
+      "end": 144275000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "Beacons",
+      "type": "beacon",
+      "start": 144275000,
+      "end": 144300000,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "New modes/sat",
+      "type": "all_modes",
+      "start": 144300000,
+      "end": 144500000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "Translators in",
+      "type": "repeater",
+      "start": 144500000,
+      "end": 144600000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "FM rpt in",
+      "type": "repeater",
+      "start": 144600000,
+      "end": 144900000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "Simplex/weak",
+      "type": "fm",
+      "start": 144900000,
+      "end": 145100000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000,
+      "notes": "Weak signal and FM simplex"
+    },
+    {
+      "name": "FM rpt out",
+      "type": "repeater",
+      "start": 145100000,
+      "end": 145500000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "Misc",
+      "type": "all_modes",
+      "start": 145500000,
+      "end": 145800000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000,
+      "notes": "Miscellaneous and experimental"
+    },
+    {
+      "name": "Satellite",
+      "type": "satellite",
+      "start": 145800000,
+      "end": 146000000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "FM rpt in",
+      "type": "repeater",
+      "start": 146000000,
+      "end": 146400000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "FM simplex",
+      "type": "fm",
+      "start": 146400000,
+      "end": 146600000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "FM rpt out",
+      "type": "repeater",
+      "start": 146600000,
+      "end": 147400000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "FM simplex",
+      "type": "fm",
+      "start": 147400000,
+      "end": 147600000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "FM rpt in",
+      "type": "repeater",
+      "start": 147600000,
+      "end": 148000000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "Weak signal",
+      "type": "ssb",
+      "start": 222000000,
+      "end": 222150000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "FM rpt in",
+      "type": "repeater",
+      "start": 222150000,
+      "end": 223380000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "FM simplex",
+      "type": "fm",
+      "start": 223400000,
+      "end": 223520000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "FM rpt out",
+      "type": "repeater",
+      "start": 223850000,
+      "end": 224980000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "ATV/links",
+      "type": "atv",
+      "start": 420000000,
+      "end": 432000000,
+      "level": 1,
+      "mode": "RAW"
+    },
+    {
+      "name": "EME",
+      "type": "cw",
+      "start": 432000000,
+      "end": 432070000,
+      "level": 1,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "Weak signal",
+      "type": "ssb",
+      "start": 432070000,
+      "end": 433000000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "Aux/ATV",
+      "type": "atv",
+      "start": 433000000,
+      "end": 435000000,
+      "level": 1,
+      "mode": "RAW"
+    },
+    {
+      "name": "Satellite",
+      "type": "satellite",
+      "start": 435000000,
+      "end": 438000000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "ATV/rpt",
+      "type": "atv",
+      "start": 438000000,
+      "end": 442000000,
+      "level": 1,
+      "mode": "RAW"
+    },
+    {
+      "name": "FM rpt out",
+      "type": "repeater",
+      "start": 442000000,
+      "end": 445000000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000,
+      "notes": "Repeaters (+5 MHz input)"
+    },
+    {
+      "name": "FM simplex",
+      "type": "fm",
+      "start": 445000000,
+      "end": 447000000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "FM rpt out",
+      "type": "repeater",
+      "start": 447000000,
+      "end": 450000000,
+      "level": 1,
+      "mode": "NFM",
+      "bandwidth": 15000,
+      "notes": "Repeaters (-5 MHz input)"
+    },
+    {
+      "name": "SSB/CW",
+      "type": "ssb",
+      "start": 1296000000,
+      "end": 1296200000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "QO-100 NB",
+      "type": "satellite",
+      "start": 10489500000,
+      "end": 10490000000,
+      "level": 1,
+      "mode": "USB",
+      "bandwidth": 2700,
+      "notes": "Narrowband transponder: SSB, CW, digital"
+    },
+    {
+      "name": "QO-100 WB",
+      "type": "atv",
+      "start": 10491000000,
+      "end": 10499000000,
+      "level": 1,
+      "mode": "RAW",
+      "notes": "Wideband transponder: DVB-S2 amateur TV"
+    }
+  ],
+  "markers": [
+    {
+      "name": "WWVB",
+      "type": "time",
+      "frequency": 60000,
+      "mode": "USB",
+      "bandwidth": 500,
+      "notes": "US time signal (Fort Collins)"
+    },
+    {
+      "name": "WSPR",
+      "type": "digital",
+      "frequency": 474200,
+      "mode": "USB",
+      "bandwidth": 200
+    },
+    {
+      "name": "NAVTEX national",
+      "type": "marine",
+      "frequency": 490000,
+      "mode": "USB",
+      "bandwidth": 500,
+      "notes": "NAVTEX in the national language (SITOR-B, 100 Bd); Utility Decoder: NAVTEX"
+    },
+    {
+      "name": "NAVTEX",
+      "type": "marine",
+      "frequency": 518000,
+      "mode": "USB",
+      "bandwidth": 500,
+      "notes": "International NAVTEX (SITOR-B, 100 Bd): maritime safety; Utility Decoder: NAVTEX"
+    },
+    {
+      "name": "WSPR",
+      "type": "digital",
+      "frequency": 1836600,
+      "mode": "USB",
+      "bandwidth": 200
+    },
+    {
+      "name": "FT8",
+      "type": "digital",
+      "frequency": 1840000,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "MF distress",
+      "type": "marine",
+      "frequency": 2182000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Old MF voice distress frequency"
+    },
+    {
+      "name": "DSC distress",
+      "type": "emergency",
+      "frequency": 2187500,
+      "mode": "USB",
+      "bandwidth": 500,
+      "notes": "GMDSS Digital Selective Calling (100 Bd FSK); DSC decoder"
+    },
+    {
+      "name": "WWV/WWVH",
+      "type": "time",
+      "frequency": 2500000,
+      "mode": "AM",
+      "bandwidth": 6000,
+      "notes": "US standard time and frequency (Fort Collins / Hawaii)"
+    },
+    {
+      "name": "Shanwick",
+      "type": "aviation",
+      "frequency": 2872000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "North Atlantic oceanic control; Utility Decoder: Selcal"
+    },
+    {
+      "name": "CHU",
+      "type": "time",
+      "frequency": 3330000,
+      "mode": "USB",
+      "bandwidth": 3000,
+      "notes": "Canadian time signal (voice and 300 Bd time code)"
+    },
+    {
+      "name": "VOLMET",
+      "type": "aviation",
+      "frequency": 3413000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aviation weather broadcasts (Shannon / New York / Gander VOLMET)"
+    },
+    {
+      "name": "WSPR",
+      "type": "digital",
+      "frequency": 3568600,
+      "mode": "USB",
+      "bandwidth": 200
+    },
+    {
+      "name": "FT8",
+      "type": "digital",
+      "frequency": 3573000,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "SSTV",
+      "type": "ssb",
+      "frequency": 3845000,
+      "mode": "LSB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "AM calling",
+      "type": "calling",
+      "frequency": 3885000,
+      "mode": "AM",
+      "bandwidth": 6000
+    },
+    {
+      "name": "DSC distress",
+      "type": "emergency",
+      "frequency": 4207500,
+      "mode": "USB",
+      "bandwidth": 500,
+      "notes": "GMDSS Digital Selective Calling (100 Bd FSK); DSC decoder"
+    },
+    {
+      "name": "NAVTEX HF",
+      "type": "marine",
+      "frequency": 4209500,
+      "mode": "USB",
+      "bandwidth": 500,
+      "notes": "HF NAVTEX (SITOR-B)"
+    },
+    {
+      "name": "HFDL",
+      "type": "aviation",
+      "frequency": 4681000,
+      "mode": "USB",
+      "bandwidth": 3000,
+      "notes": "HF Data Link (1800 Bd PSK bursts); Utility Decoder: HFDL"
+    },
+    {
+      "name": "WWV/WWVH",
+      "type": "time",
+      "frequency": 5000000,
+      "mode": "AM",
+      "bandwidth": 6000,
+      "notes": "US standard time and frequency (Fort Collins / Hawaii)"
+    },
+    {
+      "name": "60m channel",
+      "type": "ssb",
+      "frequency": 5330500,
+      "mode": "USB",
+      "bandwidth": 2700,
+      "notes": "USB dial frequency, 100 W ERP"
+    },
+    {
+      "name": "60m channel",
+      "type": "ssb",
+      "frequency": 5346500,
+      "mode": "USB",
+      "bandwidth": 2700,
+      "notes": "USB dial frequency, 100 W ERP"
+    },
+    {
+      "name": "60m channel",
+      "type": "ssb",
+      "frequency": 5357000,
+      "mode": "USB",
+      "bandwidth": 2700,
+      "notes": "USB dial frequency, 100 W ERP"
+    },
+    {
+      "name": "60m channel",
+      "type": "ssb",
+      "frequency": 5371500,
+      "mode": "USB",
+      "bandwidth": 2700,
+      "notes": "USB dial frequency, 100 W ERP"
+    },
+    {
+      "name": "60m channel",
+      "type": "ssb",
+      "frequency": 5403500,
+      "mode": "USB",
+      "bandwidth": 2700,
+      "notes": "USB dial frequency, 100 W ERP"
+    },
+    {
+      "name": "VOLMET",
+      "type": "aviation",
+      "frequency": 5505000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aviation weather broadcasts (Shannon / New York / Gander VOLMET)"
+    },
+    {
+      "name": "HFDL",
+      "type": "aviation",
+      "frequency": 5529000,
+      "mode": "USB",
+      "bandwidth": 3000,
+      "notes": "HF Data Link (1800 Bd PSK bursts); Utility Decoder: HFDL"
+    },
+    {
+      "name": "Shanwick",
+      "type": "aviation",
+      "frequency": 5598000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "North Atlantic oceanic control; Utility Decoder: Selcal"
+    },
+    {
+      "name": "Gander",
+      "type": "aviation",
+      "frequency": 5616000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "North Atlantic oceanic control; Utility Decoder: Selcal"
+    },
+    {
+      "name": "DSC distress",
+      "type": "emergency",
+      "frequency": 6312000,
+      "mode": "USB",
+      "bandwidth": 500,
+      "notes": "GMDSS Digital Selective Calling (100 Bd FSK); DSC decoder"
+    },
+    {
+      "name": "VOLMET",
+      "type": "aviation",
+      "frequency": 6604000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aviation weather broadcasts (Shannon / New York / Gander VOLMET)"
+    },
+    {
+      "name": "HFDL",
+      "type": "aviation",
+      "frequency": 6646000,
+      "mode": "USB",
+      "bandwidth": 3000,
+      "notes": "HF Data Link (1800 Bd PSK bursts); Utility Decoder: HFDL"
+    },
+    {
+      "name": "WSPR",
+      "type": "digital",
+      "frequency": 7038600,
+      "mode": "USB",
+      "bandwidth": 200
+    },
+    {
+      "name": "FT4",
+      "type": "digital",
+      "frequency": 7047500,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "FT8",
+      "type": "digital",
+      "frequency": 7074000,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "SSTV",
+      "type": "ssb",
+      "frequency": 7171000,
+      "mode": "LSB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "AM calling",
+      "type": "calling",
+      "frequency": 7290000,
+      "mode": "AM",
+      "bandwidth": 6000
+    },
+    {
+      "name": "CHU",
+      "type": "time",
+      "frequency": 7850000,
+      "mode": "USB",
+      "bandwidth": 3000,
+      "notes": "Canadian time signal (voice and 300 Bd time code)"
+    },
+    {
+      "name": "DSC distress",
+      "type": "emergency",
+      "frequency": 8414500,
+      "mode": "USB",
+      "bandwidth": 500,
+      "notes": "GMDSS Digital Selective Calling (100 Bd FSK); DSC decoder"
+    },
+    {
+      "name": "Gander",
+      "type": "aviation",
+      "frequency": 8864000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "North Atlantic oceanic control; Utility Decoder: Selcal"
+    },
+    {
+      "name": "Shanwick",
+      "type": "aviation",
+      "frequency": 8879000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "North Atlantic oceanic control; Utility Decoder: Selcal"
+    },
+    {
+      "name": "Shanwick",
+      "type": "aviation",
+      "frequency": 8891000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "North Atlantic oceanic control; Utility Decoder: Selcal"
+    },
+    {
+      "name": "HFDL",
+      "type": "aviation",
+      "frequency": 8942000,
+      "mode": "USB",
+      "bandwidth": 3000,
+      "notes": "HF Data Link (1800 Bd PSK bursts); Utility Decoder: HFDL"
+    },
+    {
+      "name": "VOLMET",
+      "type": "aviation",
+      "frequency": 8957000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aviation weather broadcasts (Shannon / New York / Gander VOLMET)"
+    },
+    {
+      "name": "HFDL",
+      "type": "aviation",
+      "frequency": 8977000,
+      "mode": "USB",
+      "bandwidth": 3000,
+      "notes": "HF Data Link (1800 Bd PSK bursts); Utility Decoder: HFDL"
+    },
+    {
+      "name": "WWV/WWVH",
+      "type": "time",
+      "frequency": 10000000,
+      "mode": "AM",
+      "bandwidth": 6000,
+      "notes": "US standard time and frequency (Fort Collins / Hawaii)"
+    },
+    {
+      "name": "VOLMET",
+      "type": "aviation",
+      "frequency": 10051000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aviation weather broadcasts (Shannon / New York / Gander VOLMET)"
+    },
+    {
+      "name": "HFDL",
+      "type": "aviation",
+      "frequency": 10081000,
+      "mode": "USB",
+      "bandwidth": 3000,
+      "notes": "HF Data Link (1800 Bd PSK bursts); Utility Decoder: HFDL"
+    },
+    {
+      "name": "FT8",
+      "type": "digital",
+      "frequency": 10136000,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "WSPR",
+      "type": "digital",
+      "frequency": 10138700,
+      "mode": "USB",
+      "bandwidth": 200
+    },
+    {
+      "name": "Shanwick",
+      "type": "aviation",
+      "frequency": 11279000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "North Atlantic oceanic control; Utility Decoder: Selcal"
+    },
+    {
+      "name": "HFDL",
+      "type": "aviation",
+      "frequency": 11312000,
+      "mode": "USB",
+      "bandwidth": 3000,
+      "notes": "HF Data Link (1800 Bd PSK bursts); Utility Decoder: HFDL"
+    },
+    {
+      "name": "HFDL",
+      "type": "aviation",
+      "frequency": 11348000,
+      "mode": "USB",
+      "bandwidth": 3000,
+      "notes": "HF Data Link (1800 Bd PSK bursts); Utility Decoder: HFDL"
+    },
+    {
+      "name": "DSC distress",
+      "type": "emergency",
+      "frequency": 12577000,
+      "mode": "USB",
+      "bandwidth": 500,
+      "notes": "GMDSS Digital Selective Calling (100 Bd FSK); DSC decoder"
+    },
+    {
+      "name": "VOLMET",
+      "type": "aviation",
+      "frequency": 13264000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "Aviation weather broadcasts (Shannon / New York / Gander VOLMET)"
+    },
+    {
+      "name": "HFDL",
+      "type": "aviation",
+      "frequency": 13276000,
+      "mode": "USB",
+      "bandwidth": 3000,
+      "notes": "HF Data Link (1800 Bd PSK bursts); Utility Decoder: HFDL"
+    },
+    {
+      "name": "Gander",
+      "type": "aviation",
+      "frequency": 13291000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "North Atlantic oceanic control; Utility Decoder: Selcal"
+    },
+    {
+      "name": "Shanwick",
+      "type": "aviation",
+      "frequency": 13306000,
+      "mode": "USB",
+      "bandwidth": 2800,
+      "notes": "North Atlantic oceanic control; Utility Decoder: Selcal"
+    },
+    {
+      "name": "HFDL",
+      "type": "aviation",
+      "frequency": 13321000,
+      "mode": "USB",
+      "bandwidth": 3000,
+      "notes": "HF Data Link (1800 Bd PSK bursts); Utility Decoder: HFDL"
+    },
+    {
+      "name": "FT8",
+      "type": "digital",
+      "frequency": 14074000,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "FT4",
+      "type": "digital",
+      "frequency": 14080000,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "WSPR",
+      "type": "digital",
+      "frequency": 14095600,
+      "mode": "USB",
+      "bandwidth": 200
+    },
+    {
+      "name": "NCDXF beacons",
+      "type": "beacon",
+      "frequency": 14100000,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "SSTV",
+      "type": "ssb",
+      "frequency": 14230000,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "AM calling",
+      "type": "calling",
+      "frequency": 14286000,
+      "mode": "AM",
+      "bandwidth": 6000
+    },
+    {
+      "name": "Emergency",
+      "type": "emergency",
+      "frequency": 14300000,
+      "mode": "USB",
+      "bandwidth": 2700,
+      "notes": "Maritime mobile service net / global emergency"
+    },
+    {
+      "name": "CHU",
+      "type": "time",
+      "frequency": 14670000,
+      "mode": "USB",
+      "bandwidth": 3000,
+      "notes": "Canadian time signal (voice and 300 Bd time code)"
+    },
+    {
+      "name": "WWV/WWVH",
+      "type": "time",
+      "frequency": 15000000,
+      "mode": "AM",
+      "bandwidth": 6000,
+      "notes": "US standard time and frequency (Fort Collins / Hawaii)"
+    },
+    {
+      "name": "DSC distress",
+      "type": "emergency",
+      "frequency": 16804500,
+      "mode": "USB",
+      "bandwidth": 500,
+      "notes": "GMDSS Digital Selective Calling (100 Bd FSK); DSC decoder"
+    },
+    {
+      "name": "HFDL",
+      "type": "aviation",
+      "frequency": 17967000,
+      "mode": "USB",
+      "bandwidth": 3000,
+      "notes": "HF Data Link (1800 Bd PSK bursts); Utility Decoder: HFDL"
+    },
+    {
+      "name": "FT8",
+      "type": "digital",
+      "frequency": 18100000,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "NCDXF beacons",
+      "type": "beacon",
+      "frequency": 18110000,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "WWV/WWVH",
+      "type": "time",
+      "frequency": 20000000,
+      "mode": "AM",
+      "bandwidth": 6000,
+      "notes": "US standard time and frequency (Fort Collins / Hawaii)"
+    },
+    {
+      "name": "FT8",
+      "type": "digital",
+      "frequency": 21074000,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "FT4",
+      "type": "digital",
+      "frequency": 21140000,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "NCDXF beacons",
+      "type": "beacon",
+      "frequency": 21150000,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "SSTV",
+      "type": "ssb",
+      "frequency": 21340000,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "HFDL",
+      "type": "aviation",
+      "frequency": 21937000,
+      "mode": "USB",
+      "bandwidth": 3000,
+      "notes": "HF Data Link (1800 Bd PSK bursts); Utility Decoder: HFDL"
+    },
+    {
+      "name": "FT8",
+      "type": "digital",
+      "frequency": 24915000,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "NCDXF beacons",
+      "type": "beacon",
+      "frequency": 24930000,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "WWV/WWVH",
+      "type": "time",
+      "frequency": 25000000,
+      "mode": "AM",
+      "bandwidth": 6000,
+      "notes": "US standard time and frequency (Fort Collins / Hawaii)"
+    },
+    {
+      "name": "CB ch 9",
+      "type": "emergency",
+      "frequency": 27065000,
+      "mode": "AM",
+      "bandwidth": 8000,
+      "notes": "CB emergency channel"
+    },
+    {
+      "name": "CB ch 19",
+      "type": "land_mobile",
+      "frequency": 27185000,
+      "mode": "AM",
+      "bandwidth": 8000,
+      "notes": "CB road / calling channel"
+    },
+    {
+      "name": "FT8",
+      "type": "digital",
+      "frequency": 28074000,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "NCDXF beacons",
+      "type": "beacon",
+      "frequency": 28200000,
+      "mode": "CW",
+      "bandwidth": 500
+    },
+    {
+      "name": "SSB calling",
+      "type": "calling",
+      "frequency": 28400000,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "FM calling",
+      "type": "calling",
+      "frequency": 29600000,
+      "mode": "NFM",
+      "bandwidth": 10000
+    },
+    {
+      "name": "SSB calling",
+      "type": "calling",
+      "frequency": 50125000,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "MSK144",
+      "type": "digital",
+      "frequency": 50260000,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "FT8",
+      "type": "digital",
+      "frequency": 50313000,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "FM calling",
+      "type": "calling",
+      "frequency": 52525000,
+      "mode": "NFM",
+      "bandwidth": 15000,
+      "notes": "National FM simplex"
+    },
+    {
+      "name": "Air distress",
+      "type": "emergency",
+      "frequency": 121500000,
+      "mode": "AM",
+      "bandwidth": 8330,
+      "notes": "International aeronautical emergency; ELT sweep tones (Utility Decoder: ELT)"
+    },
+    {
+      "name": "SAR",
+      "type": "aviation",
+      "frequency": 123100000,
+      "mode": "AM",
+      "bandwidth": 8330,
+      "notes": "Search and rescue on-scene"
+    },
+    {
+      "name": "Air-to-air",
+      "type": "aviation",
+      "frequency": 123450000,
+      "mode": "AM",
+      "bandwidth": 8330
+    },
+    {
+      "name": "ACARS US 3",
+      "type": "aviation",
+      "frequency": 129125000,
+      "mode": "AM",
+      "bandwidth": 8330
+    },
+    {
+      "name": "ACARS US 2",
+      "type": "aviation",
+      "frequency": 130025000,
+      "mode": "AM",
+      "bandwidth": 8330
+    },
+    {
+      "name": "ACARS",
+      "type": "aviation",
+      "frequency": 131550000,
+      "mode": "AM",
+      "bandwidth": 8330,
+      "notes": "ACARS world primary (2400 Bd MSK); ACARS decoder"
+    },
+    {
+      "name": "Gander Volmet",
+      "type": "aviation",
+      "frequency": 135425000,
+      "mode": "AM",
+      "bandwidth": 8330
+    },
+    {
+      "name": "VDL2",
+      "type": "aviation",
+      "frequency": 136975000,
+      "mode": "AM",
+      "bandwidth": 25000,
+      "notes": "VDL Mode 2 common signalling channel; VDL2 decoder"
+    },
+    {
+      "name": "NOAA 19",
+      "type": "weather",
+      "frequency": 137100000,
+      "mode": "NFM",
+      "bandwidth": 40000,
+      "notes": "APT pictures; APT decoder"
+    },
+    {
+      "name": "NOAA 15",
+      "type": "weather",
+      "frequency": 137620000,
+      "mode": "NFM",
+      "bandwidth": 40000,
+      "notes": "APT pictures; APT decoder"
+    },
+    {
+      "name": "Meteor-M LRPT",
+      "type": "weather",
+      "frequency": 137900000,
+      "mode": "RAW",
+      "bandwidth": 150000,
+      "notes": "Meteor-M N2-3/N2-4 LRPT (72 kbit/s QPSK); Meteor decoder"
+    },
+    {
+      "name": "NOAA 18",
+      "type": "weather",
+      "frequency": 137912500,
+      "mode": "NFM",
+      "bandwidth": 40000,
+      "notes": "APT pictures; APT decoder"
+    },
+    {
+      "name": "FT8",
+      "type": "digital",
+      "frequency": 144174000,
+      "mode": "USB",
+      "bandwidth": 3000
+    },
+    {
+      "name": "SSB calling",
+      "type": "calling",
+      "frequency": 144200000,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "APRS",
+      "type": "data",
+      "frequency": 144390000,
+      "mode": "NFM",
+      "bandwidth": 15000,
+      "notes": "North American APRS; APRS decoder"
+    },
+    {
+      "name": "ISS voice",
+      "type": "satellite",
+      "frequency": 145800000,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "APRS sat",
+      "type": "satellite",
+      "frequency": 145825000,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "FM calling",
+      "type": "calling",
+      "frequency": 146520000,
+      "mode": "NFM",
+      "bandwidth": 15000,
+      "notes": "National FM simplex calling"
+    },
+    {
+      "name": "MURS",
+      "type": "land_mobile",
+      "frequency": 151820000,
+      "mode": "NFM",
+      "bandwidth": 11250,
+      "notes": "Multi-Use Radio Service (licence free)"
+    },
+    {
+      "name": "MURS",
+      "type": "land_mobile",
+      "frequency": 151880000,
+      "mode": "NFM",
+      "bandwidth": 11250,
+      "notes": "Multi-Use Radio Service (licence free)"
+    },
+    {
+      "name": "MURS",
+      "type": "land_mobile",
+      "frequency": 151940000,
+      "mode": "NFM",
+      "bandwidth": 11250,
+      "notes": "Multi-Use Radio Service (licence free)"
+    },
+    {
+      "name": "MURS",
+      "type": "land_mobile",
+      "frequency": 154570000,
+      "mode": "NFM",
+      "bandwidth": 11250,
+      "notes": "Multi-Use Radio Service (licence free)"
+    },
+    {
+      "name": "MURS",
+      "type": "land_mobile",
+      "frequency": 154600000,
+      "mode": "NFM",
+      "bandwidth": 11250,
+      "notes": "Multi-Use Radio Service (licence free)"
+    },
+    {
+      "name": "Ch 6",
+      "type": "marine",
+      "frequency": 156300000,
+      "mode": "NFM",
+      "bandwidth": 16000,
+      "notes": "Marine channel 6: ship-ship"
+    },
+    {
+      "name": "Ch 8",
+      "type": "marine",
+      "frequency": 156400000,
+      "mode": "NFM",
+      "bandwidth": 16000,
+      "notes": "Marine channel 8: ship-ship"
+    },
+    {
+      "name": "Ch 70",
+      "type": "emergency",
+      "frequency": 156525000,
+      "mode": "NFM",
+      "bandwidth": 16000,
+      "notes": "Marine channel 70: DSC"
+    },
+    {
+      "name": "Ch 12",
+      "type": "marine",
+      "frequency": 156600000,
+      "mode": "NFM",
+      "bandwidth": 16000,
+      "notes": "Marine channel 12: port operations"
+    },
+    {
+      "name": "Ch 72",
+      "type": "marine",
+      "frequency": 156625000,
+      "mode": "NFM",
+      "bandwidth": 16000,
+      "notes": "Marine channel 72: ship-ship"
+    },
+    {
+      "name": "Ch 13",
+      "type": "marine",
+      "frequency": 156650000,
+      "mode": "NFM",
+      "bandwidth": 16000,
+      "notes": "Marine channel 13: bridge-bridge"
+    },
+    {
+      "name": "Ch 14",
+      "type": "marine",
+      "frequency": 156700000,
+      "mode": "NFM",
+      "bandwidth": 16000,
+      "notes": "Marine channel 14: port operations"
+    },
+    {
+      "name": "Ch 16",
+      "type": "emergency",
+      "frequency": 156800000,
+      "mode": "NFM",
+      "bandwidth": 16000,
+      "notes": "Marine channel 16: distress & calling"
+    },
+    {
+      "name": "Ch 77",
+      "type": "marine",
+      "frequency": 156875000,
+      "mode": "NFM",
+      "bandwidth": 16000,
+      "notes": "Marine channel 77: ship-ship"
+    },
+    {
+      "name": "Marine 22A",
+      "type": "marine",
+      "frequency": 157100000,
+      "mode": "NFM",
+      "bandwidth": 16000,
+      "notes": "US Coast Guard liaison"
+    },
+    {
+      "name": "AIS 1",
+      "type": "marine",
+      "frequency": 161975000,
+      "mode": "NFM",
+      "bandwidth": 25000,
+      "notes": "Ship positions (9600 bit/s GMSK); AIS decoder"
+    },
+    {
+      "name": "AIS 2",
+      "type": "marine",
+      "frequency": 162025000,
+      "mode": "NFM",
+      "bandwidth": 25000,
+      "notes": "Ship positions (9600 bit/s GMSK); AIS decoder"
+    },
+    {
+      "name": "WX2",
+      "type": "weather",
+      "frequency": 162400000,
+      "mode": "NFM",
+      "bandwidth": 12500,
+      "notes": "NOAA Weather Radio channel"
+    },
+    {
+      "name": "WX4",
+      "type": "weather",
+      "frequency": 162425000,
+      "mode": "NFM",
+      "bandwidth": 12500,
+      "notes": "NOAA Weather Radio channel"
+    },
+    {
+      "name": "WX5",
+      "type": "weather",
+      "frequency": 162450000,
+      "mode": "NFM",
+      "bandwidth": 12500,
+      "notes": "NOAA Weather Radio channel"
+    },
+    {
+      "name": "WX3",
+      "type": "weather",
+      "frequency": 162475000,
+      "mode": "NFM",
+      "bandwidth": 12500,
+      "notes": "NOAA Weather Radio channel"
+    },
+    {
+      "name": "WX6",
+      "type": "weather",
+      "frequency": 162500000,
+      "mode": "NFM",
+      "bandwidth": 12500,
+      "notes": "NOAA Weather Radio channel"
+    },
+    {
+      "name": "WX7",
+      "type": "weather",
+      "frequency": 162525000,
+      "mode": "NFM",
+      "bandwidth": 12500,
+      "notes": "NOAA Weather Radio channel"
+    },
+    {
+      "name": "WX1",
+      "type": "weather",
+      "frequency": 162550000,
+      "mode": "NFM",
+      "bandwidth": 12500,
+      "notes": "NOAA Weather Radio channel"
+    },
+    {
+      "name": "SSB calling",
+      "type": "calling",
+      "frequency": 222100000,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "FM calling",
+      "type": "calling",
+      "frequency": 223500000,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "Mil guard",
+      "type": "emergency",
+      "frequency": 243000000,
+      "mode": "AM",
+      "bandwidth": 25000,
+      "notes": "Military aeronautical emergency"
+    },
+    {
+      "name": "SSB calling",
+      "type": "calling",
+      "frequency": 432100000,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "433.92",
+      "type": "ism",
+      "frequency": 433920000,
+      "mode": "RAW",
+      "bandwidth": 200000,
+      "notes": "Sensors and remotes (inside 70cm)"
+    },
+    {
+      "name": "ISS FM",
+      "type": "satellite",
+      "frequency": 437800000,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "FM calling",
+      "type": "calling",
+      "frequency": 446000000,
+      "mode": "NFM",
+      "bandwidth": 15000,
+      "notes": "National FM simplex calling"
+    },
+    {
+      "name": "FRS 1",
+      "type": "land_mobile",
+      "frequency": 462562500,
+      "mode": "NFM",
+      "bandwidth": 12500
+    },
+    {
+      "name": "FRS 2",
+      "type": "land_mobile",
+      "frequency": 462587500,
+      "mode": "NFM",
+      "bandwidth": 12500
+    },
+    {
+      "name": "FRS 3",
+      "type": "land_mobile",
+      "frequency": 462612500,
+      "mode": "NFM",
+      "bandwidth": 12500
+    },
+    {
+      "name": "FRS 4",
+      "type": "land_mobile",
+      "frequency": 462637500,
+      "mode": "NFM",
+      "bandwidth": 12500
+    },
+    {
+      "name": "FRS 5",
+      "type": "land_mobile",
+      "frequency": 462662500,
+      "mode": "NFM",
+      "bandwidth": 12500
+    },
+    {
+      "name": "FRS 6",
+      "type": "land_mobile",
+      "frequency": 462687500,
+      "mode": "NFM",
+      "bandwidth": 12500
+    },
+    {
+      "name": "FRS 7",
+      "type": "land_mobile",
+      "frequency": 462712500,
+      "mode": "NFM",
+      "bandwidth": 12500
+    },
+    {
+      "name": "FRS 8",
+      "type": "land_mobile",
+      "frequency": 467562500,
+      "mode": "NFM",
+      "bandwidth": 12500
+    },
+    {
+      "name": "FRS 9",
+      "type": "land_mobile",
+      "frequency": 467587500,
+      "mode": "NFM",
+      "bandwidth": 12500
+    },
+    {
+      "name": "FRS 10",
+      "type": "land_mobile",
+      "frequency": 467612500,
+      "mode": "NFM",
+      "bandwidth": 12500
+    },
+    {
+      "name": "FRS 11",
+      "type": "land_mobile",
+      "frequency": 467637500,
+      "mode": "NFM",
+      "bandwidth": 12500
+    },
+    {
+      "name": "FRS 12",
+      "type": "land_mobile",
+      "frequency": 467662500,
+      "mode": "NFM",
+      "bandwidth": 12500
+    },
+    {
+      "name": "FRS 13",
+      "type": "land_mobile",
+      "frequency": 467687500,
+      "mode": "NFM",
+      "bandwidth": 12500
+    },
+    {
+      "name": "FRS 14",
+      "type": "land_mobile",
+      "frequency": 467712500,
+      "mode": "NFM",
+      "bandwidth": 12500
+    },
+    {
+      "name": "SSB calling",
+      "type": "calling",
+      "frequency": 903100000,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "LoRaWAN US915",
+      "type": "ism",
+      "frequency": 903900000,
+      "mode": "RAW",
+      "bandwidth": 125000,
+      "notes": "Utility Decoder: LoRa 125 kHz"
+    },
+    {
+      "name": "LoRaWAN US915",
+      "type": "ism",
+      "frequency": 904100000,
+      "mode": "RAW",
+      "bandwidth": 125000,
+      "notes": "Utility Decoder: LoRa 125 kHz"
+    },
+    {
+      "name": "LoRaWAN US915",
+      "type": "ism",
+      "frequency": 904300000,
+      "mode": "RAW",
+      "bandwidth": 125000,
+      "notes": "Utility Decoder: LoRa 125 kHz"
+    },
+    {
+      "name": "LoRaWAN US915",
+      "type": "ism",
+      "frequency": 904500000,
+      "mode": "RAW",
+      "bandwidth": 125000,
+      "notes": "Utility Decoder: LoRa 125 kHz"
+    },
+    {
+      "name": "Meshtastic US",
+      "type": "ism",
+      "frequency": 906875000,
+      "mode": "RAW",
+      "bandwidth": 250000,
+      "notes": "Meshtastic US LongFast default slot; Utility Decoder: LoRa 250 kHz"
+    },
+    {
+      "name": "Z-Wave US",
+      "type": "ism",
+      "frequency": 908420000,
+      "mode": "RAW",
+      "bandwidth": 200000
+    },
+    {
+      "name": "FM calling",
+      "type": "calling",
+      "frequency": 927500000,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "UAT",
+      "type": "aviation",
+      "frequency": 978000000,
+      "mode": "RAW",
+      "bandwidth": 1000000,
+      "notes": "US Universal Access Transceiver (ADS-B on 978 MHz)"
+    },
+    {
+      "name": "Mode S uplink",
+      "type": "aviation",
+      "frequency": 1030000000,
+      "mode": "RAW",
+      "bandwidth": 2000000,
+      "notes": "Secondary radar interrogations"
+    },
+    {
+      "name": "ADS-B / Mode S",
+      "type": "aviation",
+      "frequency": 1090000000,
+      "mode": "RAW",
+      "bandwidth": 2000000,
+      "notes": "Aircraft positions and identities; ADS-B decoder"
+    },
+    {
+      "name": "GPS L5",
+      "type": "navigation",
+      "frequency": 1176450000,
+      "mode": "RAW",
+      "bandwidth": 2000000
+    },
+    {
+      "name": "GPS L2",
+      "type": "navigation",
+      "frequency": 1227600000,
+      "mode": "RAW",
+      "bandwidth": 2000000
+    },
+    {
+      "name": "FM calling",
+      "type": "calling",
+      "frequency": 1294500000,
+      "mode": "NFM",
+      "bandwidth": 15000
+    },
+    {
+      "name": "SSB calling",
+      "type": "calling",
+      "frequency": 1296100000,
+      "mode": "USB",
+      "bandwidth": 2700
+    },
+    {
+      "name": "Hydrogen line",
+      "type": "radio_astronomy",
+      "frequency": 1420405751,
+      "mode": "RAW",
+      "notes": "Neutral hydrogen 21 cm line: needs a dish or horn and long averaging"
+    },
+    {
+      "name": "Inmarsat-C",
+      "type": "satellite",
+      "frequency": 1537700000,
+      "mode": "RAW",
+      "bandwidth": 5000,
+      "notes": "Inmarsat-C NCS (1200 Bd BPSK), varies by ocean region; Utility Decoder: Inmarsat-C"
+    },
+    {
+      "name": "Inmarsat-C",
+      "type": "satellite",
+      "frequency": 1541450000,
+      "mode": "RAW",
+      "bandwidth": 5000,
+      "notes": "Inmarsat-C NCS (EMEA region, typical)"
+    },
+    {
+      "name": "GPS L1",
+      "type": "navigation",
+      "frequency": 1575420000,
+      "mode": "RAW",
+      "bandwidth": 2000000,
+      "notes": "GPS/Galileo L1; Utility Decoder: GPS L1 lists the satellites"
+    },
+    {
+      "name": "GLONASS L1",
+      "type": "navigation",
+      "frequency": 1602000000,
+      "mode": "RAW",
+      "bandwidth": 8000000
+    },
+    {
+      "name": "Iridium ring alert",
+      "type": "satellite",
+      "frequency": 1626270000,
+      "mode": "RAW",
+      "bandwidth": 40000,
+      "notes": "Ring alert / simplex channel; Utility Decoder: Iridium"
+    },
+    {
+      "name": "NOAA 19 HRPT",
+      "type": "weather",
+      "frequency": 1698000000,
+      "mode": "RAW",
+      "bandwidth": 2400000,
+      "notes": "665 kbit/s HRPT; Utility Decoder: NOAA HRPT"
+    },
+    {
+      "name": "Metop AHRPT",
+      "type": "weather",
+      "frequency": 1701300000,
+      "mode": "RAW",
+      "bandwidth": 3000000
+    },
+    {
+      "name": "NOAA 15 HRPT",
+      "type": "weather",
+      "frequency": 1702500000,
+      "mode": "RAW",
+      "bandwidth": 2400000
+    },
+    {
+      "name": "NOAA 18 HRPT",
+      "type": "weather",
+      "frequency": 1707000000,
+      "mode": "RAW",
+      "bandwidth": 2400000
+    },
+    {
+      "name": "QO-100 CW beacon",
+      "type": "beacon",
+      "frequency": 10489500000,
+      "mode": "CW",
+      "bandwidth": 500,
+      "notes": "Lower CW beacon"
+    },
+    {
+      "name": "QO-100 PSK beacon",
+      "type": "beacon",
+      "frequency": 10489750000,
+      "mode": "USB",
+      "bandwidth": 2700,
+      "notes": "Middle PSK beacon"
     }
   ]
 }

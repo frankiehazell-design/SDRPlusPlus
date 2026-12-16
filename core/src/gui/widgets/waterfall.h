@@ -156,6 +156,10 @@ namespace ImGui {
         bool vfoFreqChanged = false;
         bool bandplanEnabled = false;
         bandplan::BandPlan_t* bandplan = NULL;
+        // 0: bands only; 1: and segments; 2: and single-frequency markers. Detail rows only appear once zoomed in
+        // far enough for them to be readable
+        int bandplanDetail = 2;
+        bool bandplanClickTune = true;
 
         bool mouseInFFTResize = false;
         bool mouseInFreq = false;
@@ -308,6 +312,16 @@ namespace ImGui {
         bool _fullUpdate = true;
 
         int bandPlanPos = BANDPLAN_POS_BOTTOM;
+
+        // What the band plan drew last frame, for hover and click
+        struct BandPlanHit {
+            ImVec2 min, max;
+            const bandplan::Band_t* band = nullptr;
+            const bandplan::Marker_t* marker = nullptr;
+        };
+        std::vector<BandPlanHit> bandplanHits;
+        bool bandPlanClick();
+        bool bandplanClickHeld = false;
 
         bool fftHold = false;
         float fftHoldSpeed = 0.3f;

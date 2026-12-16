@@ -7,6 +7,10 @@
 #include <utils/flog.h>
 #include <gui/gui.h>
 #include <gui/style.h>
+#include <gui/tuner.h>
+#include <core.h>
+#undef min
+#undef max
 
 float DEFAULT_COLOR_MAP[][3] = {
     { 0x00, 0x00, 0x20 },
@@ -630,75 +634,234 @@ namespace ImGui {
         waterfallUpdate = true;
     }
 
+    static std::string bpFreq(double hz) {
+        char buf[64];
+        if (hz >= 1e9) { snprintf(buf, sizeof(buf), "%.6g GHz", hz / 1e9); }
+        else if (hz >= 1e6) { snprintf(buf, sizeof(buf), "%.6g MHz", hz / 1e6); }
+        else { snprintf(buf, sizeof(buf), "%.6g kHz", hz / 1e3); }
+        return buf;
+    }
+
     void WaterFall::drawBandPlan() {
-        int count = bandplan->bands.size();
+        bandplanHits.clear();
         double horizScale = (double)dataWidth / viewBandwidth;
-        double start, end, center, aPos, bPos, cPos, width;
-        ImVec2 txtSz;
-        bool startVis, endVis;
-        uint32_t color, colorTrans;
+        float rowH = ImGui::CalcTextSize("0").y * 1.6f;
+        bool bottom = (bandPlanPos == BANDPLAN_POS_BOTTOM);
+        auto xOf = [&](double f) { return (float)(fftAreaMin.x + (f - lowerFreq) * horizScale); };
+        auto visible = [&](double a, double b) { return b >= lowerFreq && a <= upperFreq; };
 
-        float height = ImGui::CalcTextSize("0").y * 2.5f;
-        float bpBottom;
-
-        if (bandPlanPos == BANDPLAN_POS_BOTTOM) {
-            bpBottom = fftAreaMax.y;
-        }
-        else {
-            bpBottom = fftAreaMin.y + height + 1;
-        }
-
-
-        for (int i = 0; i < count; i++) {
-            start = bandplan->bands[i].start;
-            end = bandplan->bands[i].end;
-            if (start < lowerFreq && end < lowerFreq) {
-                continue;
+        // Which detail rows have room: segments once one in view is wide enough to see, markers once they are
+        // spread out enough to tell apart
+        bool showSeg = false, showMark = false;
+        if (bandplanDetail >= 1) {
+            for (auto& b : bandplan->bands) {
+                if (b.level >= 1 && visible(b.start, b.end) && (std::min(b.end, upperFreq) - std::max(b.start, lowerFreq)) * horizScale >= 8.0) {
+                    showSeg = true;
+                    break;
+                }
             }
-            if (start > upperFreq && end > upperFreq) {
-                continue;
+        }
+        if (bandplanDetail >= 2) {
+            int n = 0;
+            for (auto& m : bandplan->markers) { n += (m.frequency >= lowerFreq && m.frequency <= upperFreq); }
+            showMark = n > 0 && n <= dataWidth / (10.0f * style::uiScale);
+        }
+        // Overlapping entries (433 MHz ISM inside 70cm, TETRA inside military air...) go into extra lanes of their
+        // row instead of drawing over each other. Only what is in view counts, so lanes appear only when needed
+        std::vector<std::pair<const bandplan::Band_t*, int>> placed;
+        int lanes[2] = { 0, 0 };
+        for (int lvl = 0; lvl < 2; lvl++) {
+            if (lvl == 1 && !showSeg) { break; }
+            std::vector<double> laneEnd;
+            for (auto& b : bandplan->bands) {
+                if (std::min(b.level, 1) != lvl || !visible(b.start, b.end)) { continue; }
+                int lane = -1;
+                for (int l = 0; l < (int)laneEnd.size(); l++) {
+                    if (laneEnd[(size_t)l] <= b.start) {
+                        lane = l;
+                        break;
+                    }
+                }
+                if (lane < 0) {
+                    if (laneEnd.size() < 3) {
+                        lane = (int)laneEnd.size();
+                        laneEnd.push_back(0);
+                    }
+                    else { lane = 2; }
+                }
+                laneEnd[(size_t)lane] = std::max(laneEnd[(size_t)lane], b.end);
+                placed.push_back({ &b, lane });
             }
-            startVis = (start > lowerFreq);
-            endVis = (end < upperFreq);
-            start = std::clamp<double>(start, lowerFreq, upperFreq);
-            end = std::clamp<double>(end, lowerFreq, upperFreq);
-            center = (start + end) / 2.0;
-            aPos = fftAreaMin.x + ((start - lowerFreq) * horizScale);
-            bPos = fftAreaMin.x + ((end - lowerFreq) * horizScale);
-            cPos = fftAreaMin.x + ((center - lowerFreq) * horizScale);
-            width = bPos - aPos;
-            txtSz = ImGui::CalcTextSize(bandplan->bands[i].name.c_str());
-            if (bandplan::colorTable.find(bandplan->bands[i].type.c_str()) != bandplan::colorTable.end()) {
-                color = bandplan::colorTable[bandplan->bands[i].type].colorValue;
-                colorTrans = bandplan::colorTable[bandplan->bands[i].type].transColorValue;
+            lanes[lvl] = (int)laneEnd.size();
+        }
+
+        // Bands sit against the edge chosen in the settings; the detail rows stack inwards from them
+        auto rowRect = [&](int row, float& top, float& bot) {
+            if (bottom) {
+                bot = fftAreaMax.y - row * rowH;
+                top = bot - rowH;
             }
             else {
-                color = IM_COL32(255, 255, 255, 255);
-                colorTrans = IM_COL32(255, 255, 255, 100);
+                top = fftAreaMin.y + 1 + row * rowH;
+                bot = top + rowH;
             }
-            if (aPos <= fftAreaMin.x) {
-                aPos = fftAreaMin.x + 1;
+        };
+
+        auto drawSpan = [&](const bandplan::Band_t& b, int row) {
+            if (!visible(b.start, b.end)) { return; }
+            bool startVis = b.start > lowerFreq, endVis = b.end < upperFreq;
+            float aPos = std::max(xOf(std::max(b.start, lowerFreq)), fftAreaMin.x + 1);
+            float bPos = xOf(std::min(b.end, upperFreq));
+            float width = bPos - aPos;
+            if (width < 1.0f) { return; }
+            float top, bot;
+            rowRect(row, top, bot);
+            auto col = bandplan::colorFor(b.type);
+            window->DrawList->AddRectFilled(ImVec2(roundf(aPos), top), ImVec2(roundf(bPos), bot), col.transColorValue);
+            if (startVis) { window->DrawList->AddLine(ImVec2(roundf(aPos), top), ImVec2(roundf(aPos), bot - 1), col.colorValue, style::uiScale); }
+            if (endVis) { window->DrawList->AddLine(ImVec2(roundf(bPos), top), ImVec2(roundf(bPos), bot - 1), col.colorValue, style::uiScale); }
+            ImVec2 txtSz = ImGui::CalcTextSize(b.name.c_str());
+            if (txtSz.x + 4 <= width) {
+                float cPos = (aPos + bPos) / 2.0f;
+                window->DrawList->AddText(ImVec2(cPos - txtSz.x / 2.0f, (top + bot) / 2.0f - txtSz.y / 2.0f), IM_COL32(255, 255, 255, 255), b.name.c_str());
             }
-            if (bPos <= fftAreaMin.x) {
-                bPos = fftAreaMin.x + 1;
+            BandPlanHit h;
+            h.min = ImVec2(aPos, top);
+            h.max = ImVec2(bPos, bot);
+            h.band = &b;
+            bandplanHits.push_back(h);
+        };
+
+        for (auto& [b, lane] : placed) { drawSpan(*b, b->level == 0 ? lane : lanes[0] + lane); }
+
+        if (showMark) {
+            int row = lanes[0] + lanes[1];
+            float top, bot;
+            rowRect(row, top, bot);
+            struct Label {
+                float x, w;
+                int prio;
+                const bandplan::Marker_t* m;
+            };
+            std::vector<Label> labels;
+            for (auto& m : bandplan->markers) {
+                if (m.frequency < lowerFreq || m.frequency > upperFreq) { continue; }
+                float x = roundf(xOf(m.frequency));
+                auto col = bandplan::colorFor(m.type);
+                // Tick through the marker row, with a small triangle pointing at the frequency
+                float tipY = bottom ? top : bot;
+                float baseY = bottom ? top + rowH * 0.35f : bot - rowH * 0.35f;
+                float hw = 3.0f * style::uiScale;
+                window->DrawList->AddTriangleFilled(ImVec2(x - hw, baseY), ImVec2(x + hw, baseY), ImVec2(x, tipY), col.colorValue);
+                window->DrawList->AddLine(ImVec2(x, top), ImVec2(x, bot), col.colorValue, style::uiScale);
+                // Emergency and calling frequencies get their labels first, then data/digital, then the rest
+                int prio = (m.type == "emergency" || m.type == "calling") ? 0 : (m.type == "data" || m.type == "digital" || m.type == "satellite") ? 1 : 2;
+                labels.push_back({ x, ImGui::CalcTextSize(m.name.c_str()).x, prio, &m });
+                BandPlanHit h;
+                h.min = ImVec2(x - 4 * style::uiScale, top);
+                h.max = ImVec2(x + 4 * style::uiScale, bot);
+                h.marker = &m;
+                bandplanHits.push_back(h);
             }
-            if (width >= 1.0) {
-                window->DrawList->AddRectFilled(ImVec2(roundf(aPos), bpBottom - height),
-                                                ImVec2(roundf(bPos), bpBottom), colorTrans);
-                if (startVis) {
-                    window->DrawList->AddLine(ImVec2(roundf(aPos), bpBottom - height - 1),
-                                              ImVec2(roundf(aPos), bpBottom - 1), color, style::uiScale);
+            // Labels to the right of their tick; one that would overlap a label already placed is left out (its
+            // tick and tooltip stay)
+            std::stable_sort(labels.begin(), labels.end(), [](const Label& p, const Label& q) { return p.prio < q.prio; });
+            std::vector<std::pair<float, float>> used;
+            float gap = 6 * style::uiScale;
+            for (auto& l : labels) {
+                float lx = l.x + 3 * style::uiScale, rx = lx + l.w;
+                if (rx >= fftAreaMax.x) { continue; }
+                bool clash = false;
+                for (auto& u : used) {
+                    if (lx < u.second + gap && rx + gap > u.first) {
+                        clash = true;
+                        break;
+                    }
                 }
-                if (endVis) {
-                    window->DrawList->AddLine(ImVec2(roundf(bPos), bpBottom - height - 1),
-                                              ImVec2(roundf(bPos), bpBottom - 1), color, style::uiScale);
-                }
-            }
-            if (txtSz.x <= width) {
-                window->DrawList->AddText(ImVec2(cPos - (txtSz.x / 2.0), bpBottom - (height / 2.0f) - (txtSz.y / 2.0f)),
-                                          IM_COL32(255, 255, 255, 255), bandplan->bands[i].name.c_str());
+                if (clash) { continue; }
+                used.push_back({ l.x - 2, rx });
+                float ty = (top + bot) / 2 - ImGui::GetTextLineHeight() / 2;
+                window->DrawList->AddRectFilled(ImVec2(lx - 1, ty), ImVec2(rx + 1, ty + ImGui::GetTextLineHeight()), IM_COL32(0, 0, 0, 140));
+                window->DrawList->AddText(ImVec2(lx, ty), IM_COL32(255, 255, 255, 255), l.m->name.c_str());
             }
         }
+
+        // Tooltip for whatever is under the mouse: markers first (they are the narrowest), then segments, then bands
+        if (!ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) || ImGui::IsMouseDown(ImGuiMouseButton_Left)) { return; }
+        const BandPlanHit* hit = nullptr;
+        for (auto& h : bandplanHits) {
+            if (!ImGui::IsMouseHoveringRect(h.min, h.max)) { continue; }
+            int rank = h.marker ? 3 : (h.band->level >= 1 ? 2 : 1);
+            int best = !hit ? 0 : hit->marker ? 3 : (hit->band->level >= 1 ? 2 : 1);
+            if (rank > best) { hit = &h; }
+        }
+        if (!hit) { return; }
+        const std::string& name = hit->marker ? hit->marker->name : hit->band->name;
+        const std::string& mode = hit->marker ? hit->marker->mode : hit->band->mode;
+        const std::string& notes = hit->marker ? hit->marker->notes : hit->band->notes;
+        double bw = hit->marker ? hit->marker->bandwidth : hit->band->bandwidth;
+        ImGui::BeginTooltip();
+        ImGui::TextUnformatted(name.c_str());
+        ImGui::Separator();
+        if (hit->marker) { ImGui::Text("%s", bpFreq(hit->marker->frequency).c_str()); }
+        else { ImGui::Text("%s - %s", bpFreq(hit->band->start).c_str(), bpFreq(hit->band->end).c_str()); }
+        if (!mode.empty()) {
+            if (bw > 0) { ImGui::Text("Mode: %s, %s", mode.c_str(), bpFreq(bw).c_str()); }
+            else { ImGui::Text("Mode: %s", mode.c_str()); }
+        }
+        if (!notes.empty()) {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 320 * style::uiScale);
+            ImGui::TextUnformatted(notes.c_str());
+            ImGui::PopTextWrapPos();
+        }
+        if (bandplanClickTune && (hit->marker || hit->band->level >= 1)) { ImGui::TextDisabled("Click to tune%s", mode.empty() ? "" : " and set the mode"); }
+        ImGui::EndTooltip();
+    }
+
+    // A click on a marker or segment tunes to it and sets the mode; anything else (including the band row) is left
+    // to the normal waterfall handling
+    bool WaterFall::bandPlanClick() {
+        if (!bandplanClickTune || !bandplanVisible || !bandplan || selectedVFO.empty()) { return false; }
+        if (!ImGui::IsMouseClicked(ImGuiMouseButton_Left) || !ImGui::IsWindowHovered()) { return false; }
+        const BandPlanHit* hit = nullptr;
+        for (auto& h : bandplanHits) {
+            if (!ImGui::IsMouseHoveringRect(h.min, h.max)) { continue; }
+            if (h.marker) {
+                hit = &h;
+                break;
+            }
+            if (h.band->level >= 1 && !hit) { hit = &h; }
+        }
+        if (!hit) { return false; }
+        double freq;
+        std::string mode;
+        double bw;
+        if (hit->marker) {
+            freq = hit->marker->frequency;
+            mode = hit->marker->mode;
+            bw = hit->marker->bandwidth;
+        }
+        else {
+            // Where in the segment was clicked
+            freq = lowerFreq + (ImGui::GetMousePos().x - fftAreaMin.x) * (viewBandwidth / (double)dataWidth);
+            freq = std::clamp(freq, hit->band->start, hit->band->end);
+            mode = hit->band->mode;
+            bw = hit->band->bandwidth;
+        }
+        core::configManager.acquire();
+        bool center = core::configManager.conf["centerTuning"];
+        core::configManager.release();
+        tuner::tune(center ? tuner::TUNER_MODE_CENTER : tuner::TUNER_MODE_NORMAL, selectedVFO, freq);
+        // The radio module's interface: 1 = set mode, 3 = set bandwidth (see radio_interface.h)
+        int demod = bandplan::demodIndex(mode);
+        if (demod >= 0 && core::modComManager.interfaceExists(selectedVFO) && core::modComManager.getModuleName(selectedVFO) == "radio") {
+            core::modComManager.callInterface(selectedVFO, 1, &demod, NULL);
+            if (bw > 0) {
+                float fbw = (float)bw;
+                core::modComManager.callInterface(selectedVFO, 3, &fbw, NULL);
+            }
+        }
+        return true;
     }
 
     void WaterFall::updateWaterfallTexture() {
@@ -851,6 +1014,12 @@ namespace ImGui {
             args.freqToPixelRatio = (double)dataWidth / viewBandwidth;
             args.pixelToFreqRatio = viewBandwidth / (double)dataWidth;
             onInputProcess.emit(args);
+            // After a band plan click, keep the held button from dragging the VFO off the frequency just set
+            if (!inputHandled && bandPlanClick()) { bandplanClickHeld = true; }
+            if (bandplanClickHeld) {
+                if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) { inputHandled = true; }
+                else { bandplanClickHeld = false; }
+            }
             if (!inputHandled) { processInputs(); }
         }
 
