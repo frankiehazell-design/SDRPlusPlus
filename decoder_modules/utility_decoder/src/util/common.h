@@ -29,6 +29,8 @@ namespace util {
         // One line on what the mode is doing now ("listening", "carrier, 90 Hz ahead 12%"...)
         virtual std::string status() { return ""; }
         std::function<void(const Event&)> onEvent;
+        // Folder for files a mode saves (pictures); empty: save nothing
+        std::string outDir;
 
     protected:
         void emit(const std::string& kind, const std::string& summary, const std::string& detail = "", bool alert = false) {

@@ -2,12 +2,22 @@
 #include "tones.h"
 #include "afsk.h"
 #include "nav.h"
+#include "ft8.h"
+#include "wspr.h"
+#include "navtex.h"
+#include "olivia.h"
+#include "mfsk.h"
+#include "hell.h"
 
 namespace util {
     template <class M>
     static std::unique_ptr<Mode> mk() { return std::make_unique<M>(); }
     static std::unique_ptr<Mode> mkLoc() { return std::make_unique<IlsMode>(false); }
     static std::unique_ptr<Mode> mkGs() { return std::make_unique<IlsMode>(true); }
+    static std::unique_ptr<Mode> mkFt8() { return std::make_unique<FtxMode>(false); }
+    static std::unique_ptr<Mode> mkFt4() { return std::make_unique<FtxMode>(true); }
+    // Presets put the VFO 1.5 kHz above the dial frequency (the centre of the USB passband)
+    static double dial(double mhz) { return mhz * 1e6 + 1500.0; }
 
     const std::vector<ModeInfo>& modes() {
         static const std::vector<ModeInfo> m = {
@@ -28,6 +38,42 @@ namespace util {
             { "ils_gs", "ILS glideslope", "Aviation", IlsMode::IQ_RATE, 12000,
               { { "332.60 (example)", 332.6e6 } },
               "329.15-335.00 MHz, paired with a localiser. Shows above or below the glide path.", mkGs },
+            { "ft8", "FT8", "Amateur digital", 2048.0 / 0.160, 3000,
+              { { "6 m 50.313", dial(50.313) }, { "4 m 70.154", dial(70.154) }, { "2 m 144.174", dial(144.174) },
+                { "40 m 7.074 (HF)", dial(7.074) }, { "20 m 14.074 (HF)", dial(14.074) } },
+              "15 s slots on UTC: keep the PC clock right to a second. Callsigns, locators and reports (public amateur traffic).", mkFt8 },
+            { "ft4", "FT4", "Amateur digital", 512.0 / 0.048, 3000,
+              { { "6 m 50.318", dial(50.318) }, { "2 m 144.170", dial(144.170) }, { "20 m 14.080 (HF)", dial(14.080) } },
+              "7.5 s slots on UTC: keep the PC clock right to a second.", mkFt4 },
+            { "wspr", "WSPR beacons", "Amateur digital", WsprMode::IQ_RATE, 300,
+              { { "6 m 50.293", dial(50.293) }, { "4 m 70.091", dial(70.091) }, { "2 m 144.489", dial(144.489) },
+                { "30 m 10.1387 (HF)", dial(10.1387) }, { "20 m 14.0956 (HF)", dial(14.0956) } },
+              "2-minute slots from each even minute (UTC). Standard messages only: callsign, 4-character locator, power.", mk<WsprMode> },
+            { "navtex", "NAVTEX", "Maritime", NavtexMode::IQ_RATE, 500,
+              { { "518 kHz (international)", 518000.0 }, { "490 kHz (national)", 490000.0 } },
+              "Safety broadcasts to ships (SITOR-B). Needs HF reception: direct sampling or an upconverter, and a long wire.", mk<NavtexMode> },
+            { "msf", "MSF 60 kHz time", "Time signals", MsfMode::IQ_RATE, 100,
+              { { "60 kHz (Anthorn)", 60000.0 } },
+              "UK time code. Needs direct sampling or an upconverter, and a large loop or long wire.", mk<MsfMode> },
+            { "olivia_32_1000", "Olivia 32/1000", "Amateur digital", 2000, 1100, { { "20 m 14.0745 (HF)", dial(14.0745) }, { "40 m 7.0725 (HF)", dial(7.0725) } },
+              "Weak-signal keyboard chat; 32 tones across 1 kHz. Tune the signal to the middle of the passband (it finds up to +-62 Hz).",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<OliviaMode>(false, 32, 1000); } },
+            { "olivia_8_500", "Olivia 8/500", "Amateur digital", 1000, 600, {}, "8 tones across 500 Hz.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<OliviaMode>(false, 8, 500); } },
+            { "olivia_16_500", "Olivia 16/500", "Amateur digital", 1000, 600, {}, "16 tones across 500 Hz.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<OliviaMode>(false, 16, 500); } },
+            { "olivia_8_250", "Olivia 8/250", "Amateur digital", 500, 300, {}, "8 tones across 250 Hz.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<OliviaMode>(false, 8, 250); } },
+            { "contestia_8_250", "Contestia 8/250", "Amateur digital", 500, 300, {}, "Olivia's faster cousin: upper case only.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<OliviaMode>(true, 8, 250); } },
+            { "contestia_16_500", "Contestia 16/500", "Amateur digital", 1000, 600, {}, "16 tones across 500 Hz, upper case only.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<OliviaMode>(true, 16, 500); } },
+            { "mfsk16", "MFSK16", "Amateur digital", 500, 300, {}, "16 tones 15.6 Hz apart. Tune the signal to the middle (it finds up to +-31 Hz).",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<MfskMode>(15.625); } },
+            { "mfsk32", "MFSK32", "Amateur digital", 1000, 600, {}, "16 tones 31.25 Hz apart.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<MfskMode>(31.25); } },
+            { "hell", "Feld Hell", "Amateur digital", HellMode::IQ_RATE, 300, {},
+              "Text sent as a picture. Each stretch is saved as utility/hell_*.png to read by eye.", mk<HellMode> },
         };
         return m;
     }

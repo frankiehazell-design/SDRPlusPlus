@@ -101,6 +101,7 @@ private:
             std::lock_guard<std::mutex> lck(modeMtx);
             mode = mi.make();
             mode->onEvent = [this](const util::Event& e) { addEvent(e); };
+            mode->outDir = (std::string)core::args["root"] + "/utility";
         }
         sink.init(vfo->output, dataHandler, this);
         sink.start();

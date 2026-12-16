@@ -62,6 +62,28 @@ namespace sigid {
         }
         // Amateur calling frequencies (dial, upper sideband); the signal sits up to 3 kHz above
         bool psk31Freq(double hz) { return nearAny(hz - 1500, { 3.580, 7.040, 7.070, 10.142, 14.070, 18.100, 21.070, 28.120 }, 2000); }
+        // Signal inside lo..hi Hz of audio above one of these dial frequencies (MHz, upper sideband)
+        bool inWindow(double hz, std::initializer_list<double> dials, double lo, double hi) {
+            for (double d : dials) {
+                double a = hz - d * 1e6;
+                if (a >= lo && a <= hi) { return true; }
+            }
+            return false;
+        }
+        bool wsprFreq(double hz) {
+            return inWindow(hz, { 1.8366, 3.5686, 5.2872, 7.0386, 10.1387, 14.0956, 18.1046, 21.0946, 24.9246, 28.1246, 50.293, 70.091, 144.489 }, 1380, 1620);
+        }
+        bool ft4Freq(double hz) { return inWindow(hz, { 3.575, 7.0475, 10.140, 14.080, 18.104, 21.140, 24.919, 28.180, 50.318, 144.170 }, 100, 3100); }
+        bool ft8Freq(double hz) {
+            return inWindow(hz, { 1.840, 3.573, 5.357, 7.074, 10.136, 14.074, 18.100, 21.074, 24.915, 28.074, 50.313, 70.154, 144.174 }, 100, 3100);
+        }
+        bool navtexFreq(double hz) { return std::abs(hz - 518e3) < 1000 || std::abs(hz - 490e3) < 1000 || std::abs(hz - 4209.5e3) < 1000; }
+        // Amateur HF data segments (IARU Region 1, approximately)
+        bool hfDataSegment(double hz) {
+            return inMHz(hz, 3.570, 3.600) || inMHz(hz, 7.035, 7.060) || inMHz(hz, 7.070, 7.100) || inMHz(hz, 10.130, 10.150) ||
+                   inMHz(hz, 14.070, 14.112) || inMHz(hz, 18.095, 18.110) || inMHz(hz, 21.070, 21.120) || inMHz(hz, 24.915, 24.930) ||
+                   inMHz(hz, 28.050, 28.150);
+        }
         bool sstvFreq(double hz) { return nearAny(hz - 1900, { 3.735, 7.171, 14.230, 14.233, 21.340, 28.680 }, 2500); }
     }
 
@@ -188,6 +210,26 @@ namespace sigid {
             snprintf(d, sizeof(d), "chirps, SF%d, %s %s", sf, fmtBw(best).c_str(), f.chirpRateHzPerS > 0 ? "(up)" : "(down: inverted or downlink)");
             bool loraBand = inMHz(fHz, 433.05, 434.79) || inMHz(fHz, 863.0, 870.0) || inMHz(fHz, 169.4, 169.475) || inMHz(fHz, 902.0, 928.0);
             if (sf >= 5 && sf <= 12) { return make(loraBand ? "LoRa" : "LoRa-like chirps", d, loraBand ? 0.85f : 0.55f); }
+        }
+
+        // Time-slotted amateur weak-signal modes and other narrow data, by where they sit
+        if (bw < 3500.0) {
+            if (wsprFreq(fHz) && bw < 600.0) { return make("WSPR beacons", "4-FSK, 1.46 Bd, 2-minute slots, " + bwS, 0.75f, "utility_decoder:wspr"); }
+            if (ft4Freq(fHz)) { return make("FT4", "4-FSK, 23.4 Bd, 7.5 s slots, " + bwS, 0.75f, "utility_decoder:ft4"); }
+            if (ft8Freq(fHz)) { return make("FT8", "8-FSK, 6.25 Bd, 15 s slots, " + bwS, 0.8f, "utility_decoder:ft8"); }
+        }
+        if (navtexFreq(fHz) && bw < 1500.0) { return make("NAVTEX", "SITOR-B, 100 Bd FSK, " + bwS, 0.85f, "utility_decoder:navtex"); }
+        if (std::abs(fHz - 60e3) < 300.0 && bw < 500.0) { return make("MSF time signal (60 kHz)", "on-off keyed carrier, " + bwS, 0.85f, "utility_decoder:msf"); }
+        // Multi-tone keyboard modes have symbol rates (15-63 Bd) below what the analysis measures, so go by the
+        // bandwidth of a steady signal in an HF data segment, and say it is a guess
+        if (hf(fHz) && hfDataSegment(fHz) && f.symbolRate == 0.0 && f.carrierRatio < 0.5f) {
+            if (bw >= 850.0 && bw <= 1200.0) {
+                return make("Olivia 32/1000 (likely)", "about 1 kHz of tones in an HF data segment, " + bwS, 0.45f, "utility_decoder:olivia_32_1000");
+            }
+            if (bw >= 420.0 && bw <= 600.0) {
+                return make("Olivia / Contestia / MFSK32 (likely)", "about 500 Hz of tones in an HF data segment, " + bwS, 0.4f,
+                            "utility_decoder:olivia_16_500");
+            }
         }
 
         // Short-range devices (weather sensors, remotes, TPMS): OOK or FSK bursts in the ISM bands
@@ -336,6 +378,7 @@ namespace sigid {
         if (has("DSC") || has("ISS")) { return { FAM_NFM }; }
         if (has("VDL") || has("PSK31")) { return {}; }   // D8PSK / BPSK: not among the model's families
         if (has("RTTY")) { return { FAM_FSK2 }; }
+        if (has("Olivia") || has("MFSK")) { return { FAM_FSK2, FAM_FSK4, FAM_GMSK }; }
         if (has("SSTV")) { return { FAM_SSB }; }
         if (has("ACARS") || has("AM")) { return { FAM_AM }; }
         if (has("Carrier")) { return { FAM_CW }; }
@@ -447,7 +490,8 @@ namespace sigid {
         f.learnedProb = p.prob;
         // Decided by structure the model has no family for (chirps) or by a reserved band: the model only comments
         if (c.label.find("LoRa") != std::string::npos || c.label == "406 MHz distress beacon" || !f.syncProtocol.empty() ||
-            c.label == "TETRA uplink") {
+            c.label == "TETRA uplink" || c.label == "FT8" || c.label == "FT4" || c.label == "WSPR beacons" || c.label == "NAVTEX" ||
+            c.label.rfind("MSF", 0) == 0) {
             char n2[48];
             snprintf(n2, sizeof(n2), "  [model: %s %.0f%%]", familyName(p.family), p.prob * 100.0f);
             c.details += n2;

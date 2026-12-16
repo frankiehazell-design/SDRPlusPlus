@@ -4,6 +4,16 @@
 #include "util/tones.h"
 #include "util/afsk.h"
 #include "util/nav.h"
+#include "util/ft8.h"
+#include "util/wspr.h"
+#include "util/navtex.h"
+#include "util/olivia.h"
+#include "util/mfsk.h"
+#include "util/hell.h"
+extern "C" {
+#include "ft8lib/message.h"
+#include "ft8lib/encode.h"
+}
 #include <cstdio>
 #include <random>
 #include <string>
@@ -271,6 +281,311 @@ int main() {
         bool where = gs ? st.find("below the glide path") != std::string::npos : st.find("left of the centreline") != std::string::npos;
         bool identOk = gs || st.find("ident ILL") != std::string::npos;
         check(m.carrier && where && identOk && !ev.empty(), std::string(gs ? "glideslope: " : "localiser: ") + st);
+    }
+
+    printf("FT8 / FT4\n");
+    for (bool ft4 : { false, true }) {
+        const char* texts[] = { "CQ G4ABC IO91", "M0XYZ G4ABC -12", "G4ABC M0XYZ RR73" };
+        double hz[] = { 800, 1500, 2200 };
+        double rate = FtxMode::iqRate(ft4), sym = ft4 ? 0.048 : 0.160, slot = ft4 ? 7.5 : 15.0;
+        size_t n = (size_t)(rate * slot * 2.2);
+        std::vector<cf> iq(n);
+        std::normal_distribution<double> g(0.0, 1.0);
+        for (auto& v : iq) { v = cf((float)(0.3 * g(rng)), (float)(0.3 * g(rng))); }
+        for (int k = 0; k < 3; k++) {
+            ftx_message_t msg;
+            ftx_message_init(&msg);
+            ftx_message_encode(&msg, NULL, texts[k]);
+            uint8_t tones[105];
+            if (ft4) { ft4_encode(msg.payload, tones); }
+            else { ft8_encode(msg.payload, tones); }
+            int nn = ft4 ? 105 : 79;
+            // Starting 0.5 s into the first slot; continuous phase FSK, 1/sym Hz per tone step
+            double ph = 0, start = 0.5 * rate;
+            int sps = (int)std::lround(sym * rate);
+            for (int s = 0; s < nn; s++) {
+                double f = hz[k] - 1500.0 + tones[s] / sym;
+                for (int i = 0; i < sps; i++) {
+                    size_t at = (size_t)start + (size_t)s * sps + i;
+                    ph += 2 * PI * f / rate;
+                    iq[at] += cf((float)(0.05 * std::cos(ph)), (float)(0.05 * std::sin(ph)));
+                }
+            }
+        }
+        FtxMode m(ft4);
+        m.setTime(0.0);
+        auto ev = run(m, iq);
+        int found = 0;
+        for (const char* t : texts) {
+            for (auto& e : ev) { found += e.summary == t; }
+        }
+        std::string got;
+        for (auto& e : ev) { got += "[" + e.summary + "] "; }
+        check(found == 3 && ev.size() == 3, std::string(ft4 ? "FT4" : "FT8") + ", 3 signals at -12 dB in 2.5 kHz: " + got);
+    }
+
+    printf("WSPR\n");
+    {
+        struct Tx {
+            const char* call;
+            const char* grid;
+            int dbm;
+            double hz;   // baseband offset of tone 0
+        };
+        Tx tx[] = { { "G4ABC", "IO91", 37, -40.0 }, { "M0XYZ", "JO01", 23, 55.0 } };
+        double rate = WsprMode::IQ_RATE;
+        std::vector<cf> iq((size_t)(rate * 125));
+        std::normal_distribution<double> g(0.0, 1.0);
+        for (auto& v : iq) { v = cf((float)(0.217 * g(rng)), (float)(0.217 * g(rng))); }   // -24 dB in 2.5 kHz
+        for (auto& t : tx) {
+            uint8_t sym[wspr::NSYM];
+            bool ok = wspr::encode(t.call, t.grid, t.dbm, sym);
+            if (!ok) { check(false, std::string("encode ") + t.call); }
+            double ph = 0;
+            size_t at = (size_t)rate;   // 1 s after the even minute
+            for (int j = 0; j < wspr::NSYM; j++) {
+                double f = t.hz + sym[j] * 12000.0 / 8192.0;
+                for (int i = 0; i < wspr::SPS; i++) {
+                    ph += 2 * PI * f / rate;
+                    iq[at++] += cf((float)(0.05 * std::cos(ph)), (float)(0.05 * std::sin(ph)));
+                }
+            }
+        }
+        WsprMode m;
+        m.setTime(0.0);
+        auto ev = run(m, iq);
+        std::string got;
+        for (auto& e : ev) { got += "[" + e.summary + ", " + e.detail + "] "; }
+        bool a = false, b = false;
+        for (auto& e : ev) {
+            a |= e.summary == "G4ABC IO91 37";
+            b |= e.summary == "M0XYZ JO01 23";
+        }
+        check(a && b && ev.size() == 2, "2 beacons at -24 dB in 2.5 kHz: " + got);
+        // Noise only
+        std::vector<cf> nz((size_t)(rate * 125));
+        for (auto& v : nz) { v = cf((float)(0.217 * g(rng)), (float)(0.217 * g(rng))); }
+        WsprMode m2;
+        m2.setTime(0.0);
+        auto ev2 = run(m2, nz);
+        check(ev2.empty(), "2 minutes of noise: " + std::to_string(ev2.size()) + " spots");
+    }
+
+    printf("NAVTEX / MSF\n");
+    {
+        // SITOR-B: phasing (alpha/rep), then the text; DX in even slots, RX copy 5 slots... earlier (odd slots).
+        bool f = false;
+        std::string body = "ZCZC EA12\r\nWZ 1234\r\nDOVER STRAIT. BUOY 51-03N 001-09E UNLIT.\r\nNNNN\r\n";
+        std::vector<int> dxc;
+        for (int k = 0; k < 12; k++) { dxc.push_back(ccir476::ALPHA); }
+        auto t = ccir476::encode(body, f);
+        dxc.insert(dxc.end(), t.begin(), t.end());
+        for (int k = 0; k < 6; k++) { dxc.push_back(ccir476::ALPHA); }
+        // Slots: even = DX[j], odd = RX copy of DX[j-2]... the RX copy of a character comes 5 slots (2.5 chars) before its DX
+        std::vector<int> slots;
+        int nC = (int)dxc.size();
+        for (int j = 0; j < nC + 3; j++) {
+            slots.push_back(j < nC ? dxc[j] : ccir476::ALPHA);
+            int r = j + 3;   // RX sent in slot 2j+1 carries the character whose DX is in slot 2(j+3) = 2j+6, 5 slots later
+            slots.push_back(r < nC ? dxc[r] : (r - nC < 0 ? ccir476::REP : ccir476::REP));
+        }
+        // Damage some DX copies: the RX copy must fill in
+        for (int j = 30; j < (int)slots.size(); j += 22) { slots[j] = 0x7F; }
+        std::vector<int> bitsv;
+        for (int k = 0; k < 40; k++) { bitsv.push_back(k & 1); }   // idle before
+        for (int c : slots) {
+            for (int i = 0; i < 7; i++) { bitsv.push_back((c >> i) & 1); }
+        }
+        for (int k = 0; k < 40; k++) { bitsv.push_back(k & 1); }
+        double rate = NavtexMode::IQ_RATE, ph = 0;
+        std::vector<cf> iq;
+        std::normal_distribution<double> g(0.0, 1.0);
+        for (int b : bitsv) {
+            for (int i = 0; i < 10; i++) {
+                ph += 2 * PI * (b ? 85.0 : -85.0) / rate;
+                iq.push_back(cf((float)(std::cos(ph) + 0.25 * g(rng)), (float)(std::sin(ph) + 0.25 * g(rng))));
+            }
+        }
+        NavtexMode m;
+        auto ev = run(m, iq);
+        std::string got;
+        for (auto& e : ev) { got += "[" + e.summary + " | " + e.detail + "] "; }
+        check(ev.size() == 1 && ev[0].summary == "station E, Navigational warning, no. 12" &&
+                  ev[0].detail.find("DOVER STRAIT. BUOY 51-03N 001-09E UNLIT.") != std::string::npos,
+              "NAVTEX message with damaged characters: " + got);
+
+        // MSF: 3 minutes of 60 kHz-style carrier keying at a 1 kHz sample rate
+        std::vector<cf> ms;
+        int a[60], b[60];
+        for (int mi = 0; mi < 3; mi++) {
+            msf::encode(2026, 12, 16, 3, 20, 30 + mi, false, a, b);
+            for (int sec = 0; sec < 60; sec++) {
+                int off = sec == 0 ? 500 : 100 + 100 * a[sec] + (b[sec] && !a[sec] ? 100 : 0);
+                for (int i = 0; i < 1000; i++) {
+                    bool keyed = i < 100 || (sec != 0 && ((i >= 100 && i < 200 && a[sec]) || (i >= 200 && i < 300 && b[sec])));
+                    if (sec == 0) { keyed = i < 500; }
+                    (void)off;
+                    float amp = keyed ? 0.0f : 1.0f;
+                    ms.push_back(cf((float)(amp + 0.05 * g(rng)), (float)(0.05 * g(rng))));
+                }
+            }
+        }
+        MsfMode mm;
+        auto ev2 = run(mm, ms);
+        std::string got2;
+        for (auto& e : ev2) { got2 += "[" + e.summary + " " + e.detail + "] "; }
+        bool okm = false;
+        for (auto& e : ev2) { okm |= e.summary == "2026-12-16 20:31 GMT" || e.summary == "2026-12-16 20:32 GMT"; }
+        check(okm && got2.find("parity") == std::string::npos, "MSF minutes: " + got2);
+    }
+
+    printf("Olivia / Contestia\n");
+    {
+        struct Case {
+            bool contestia;
+            int tones, bw;
+            double offHz, snrNoise;
+        };
+        Case cases[] = { { false, 32, 1000, 0.0, 0.5 }, { false, 8, 250, 20.0, 0.5 }, { true, 8, 250, -15.0, 0.5 }, { true, 16, 500, 0.0, 0.5 } };
+        for (auto& c : cases) {
+            olivia::Params p = { c.contestia, c.tones, c.bw };
+            OliviaMode m(c.contestia, c.tones, c.bw);
+            double rate = m.iqRate();
+            int N = 2 * c.tones, bps = p.bitsPerSymbol(), spb = p.symbolsPerBlock();
+            std::string text = "\rCQ CQ DE G4ABC G4ABC IO91 PSE K\r";
+            while (text.size() % bps) { text += ' '; }
+            std::vector<int> syms;
+            for (int k = 0; k < 3 * spb; k++) { syms.push_back((int)(rng() % c.tones)); }   // tuning-in noise
+            syms.clear();
+            for (size_t k = 0; k < text.size(); k += bps) {
+                uint8_t blk[64];
+                olivia::encodeBlock(p, (const uint8_t*)text.data() + k, blk);
+                for (int t = 0; t < spb; t++) { syms.push_back(blk[t]); }
+            }
+            std::vector<cf> iq((size_t)(N * (syms.size() + 40)));
+            std::normal_distribution<double> g(0.0, 1.0);
+            for (auto& v : iq) { v = cf((float)(c.snrNoise * g(rng)), (float)(c.snrNoise * g(rng))); }
+            size_t at = (size_t)(N * 10 + 7);
+            for (int s : syms) {
+                int k = olivia::toneOf(s);
+                double f = (k - (c.tones - 1) / 2.0) * p.baud() + c.offHz;
+                double ph0 = (rng() % 4) * PI / 2;
+                for (int i = 0; i < 2 * N; i++) {
+                    double w = std::pow(std::sin(PI * (i + 0.5) / (2 * N)), 2);
+                    double ph = ph0 + 2 * PI * f * i / rate;
+                    iq[at + i] += cf((float)(w * std::cos(ph)), (float)(w * std::sin(ph)));
+                }
+                at += N;
+            }
+            auto ev = run(m, iq);
+            std::string got;
+            for (auto& e : ev) { got += "[" + e.summary + "] "; }
+            bool ok = got.find("CQ CQ DE G4ABC G4ABC IO91 PSE K") != std::string::npos;
+            check(ok, fmt("%s %d/%d, %+.0f Hz off, noise %.1f: ", c.contestia ? "Contestia" : "Olivia", c.tones, c.bw, c.offHz, c.snrNoise) + got);
+        }
+        OliviaMode m(false, 32, 1000);
+        std::vector<cf> nz((size_t)(m.iqRate() * 30));
+        std::normal_distribution<double> g(0.0, 1.0);
+        for (auto& v : nz) { v = cf((float)(0.5 * g(rng)), (float)(0.5 * g(rng))); }
+        auto ev = run(m, nz);
+        std::string got;
+        for (auto& e : ev) { got += "[" + e.summary + "] "; }
+        check(ev.empty(), "30 s of noise prints nothing: " + got);
+    }
+
+    printf("MFSK16 / MFSK32\n");
+    for (double baud : { 15.625, 31.25 }) {
+        MfskMode m(baud);
+        double rate = m.iqRate();
+        int N = 32;
+        std::string text = "\r\nCQ CQ DE G4ABC G4ABC PSE K\r\n                    ";
+        auto syms = mfsk::encodeSymbols(text);
+        std::vector<cf> iq((size_t)(N * (syms.size() + 60)));
+        std::normal_distribution<double> g(0.0, 1.0);
+        for (auto& v : iq) { v = cf((float)(0.6 * g(rng)), (float)(0.6 * g(rng))); }
+        size_t at = (size_t)(N * 20 + 5);
+        double ph = 0, off = baud > 20 ? -20.0 : 10.0;
+        for (int s : syms) {
+            double f = (mfsk::gray(s) - 7.5) * baud + off;
+            for (int i = 0; i < N; i++) {
+                ph += 2 * PI * f / rate;
+                iq[at++] += cf((float)std::cos(ph), (float)std::sin(ph));
+            }
+        }
+        auto ev = run(m, iq);
+        std::string got;
+        for (auto& e : ev) { got += "[" + e.summary + "] "; }
+        check(got == "[CQ CQ DE G4ABC G4ABC PSE K] ", fmt("MFSK at %.2f baud, %+.0f Hz off: ", baud, off) + got);
+    }
+    {
+        MfskMode m(15.625);
+        std::vector<cf> nz((size_t)(m.iqRate() * 30));
+        std::normal_distribution<double> g(0.0, 1.0);
+        for (auto& v : nz) { v = cf((float)(0.6 * g(rng)), (float)(0.6 * g(rng))); }
+        auto ev = run(m, nz);
+        check(ev.empty(), "MFSK16: 30 s of noise prints nothing (" + std::to_string(ev.size()) + ")");
+    }
+
+    printf("Feld Hell\n");
+    {
+        // A made-up pattern of columns (not a real font): 60 columns of letters, then blank
+        std::vector<int> colsSent;
+        for (int c = 0; c < 60; c++) {
+            int v = (c % 6 == 5) ? 0 : (int)((rng() & rng() & 0x3FFF) | 0x0300);   // about a third lit
+            colsSent.push_back(v);
+        }
+        double rate = HellMode::IQ_RATE;
+        std::vector<cf> iq;
+        std::normal_distribution<double> g(0.0, 1.0);
+        auto pad = [&](double secs) {
+            for (int i = 0; i < (int)(secs * rate); i++) { iq.push_back(cf((float)(0.05 * g(rng)), (float)(0.05 * g(rng)))); }
+        };
+        pad(1.0);
+        double ph = 0;
+        for (int c : colsSent) {
+            for (int r = 0; r < 14; r++) {
+                bool on = (c >> r) & 1;   // bit r = r-th pixel sent (bottom first)
+                for (int i = 0; i < 10; i++) {
+                    ph += 2 * PI * 30.0 / rate;
+                    float a = on ? 1.0f : 0.0f;
+                    iq.push_back(cf((float)(a * std::cos(ph) + 0.05 * g(rng)), (float)(a * std::sin(ph) + 0.05 * g(rng))));
+                }
+            }
+        }
+        pad(5.0);
+        HellMode m;
+        auto ev = run(m, iq);
+        int right = 0, total = 0;
+        const auto& st = m.lastStrip();
+        // Hell has no column sync: compare the pixel streams at the best pixel offset
+        std::vector<int> sentPx, gotPx;
+        for (int c : colsSent) {
+            for (int r = 0; r < 14; r++) { sentPx.push_back((c >> r) & 1); }
+        }
+        for (int c = 0; c < m.lastColumns(); c++) {
+            for (int r = 0; r < 14; r++) { gotPx.push_back(st[(size_t)c * 14 + (13 - r)] > 128); }
+        }
+        int bestRight = 0, bestOff = 0;
+        total = (int)sentPx.size();
+        for (int off = -40 * 14; off < 40 * 14; off++) {
+            right = 0;
+            for (int i = 0; i < total; i++) {
+                int j = i + off;
+                if (j >= 0 && j < (int)gotPx.size()) { right += sentPx[i] == gotPx[j]; }
+            }
+            if (right > bestRight) {
+                bestRight = right;
+                bestOff = off;
+            }
+        }
+        printf("    (offset %d pixels)\n", bestOff);
+        check(ev.size() == 1 && total > 700 && bestRight > 0.95 * total,
+              fmt("Feld Hell strip: %d events, %d columns, %d of %d pixels right", (int)ev.size(), m.lastColumns(), bestRight, total));
+        HellMode m2;
+        std::vector<cf> nz((size_t)(rate * 30));
+        for (auto& v : nz) { v = cf((float)(0.05 * g(rng)), (float)(0.05 * g(rng))); }
+        auto ev2 = run(m2, nz);
+        check(ev2.empty(), "Feld Hell: 30 s of noise saves nothing (" + std::to_string(ev2.size()) + ")");
     }
 
     printf("\n%s\n", failures ? (std::to_string(failures) + " FAILED").c_str() : "All checks passed");

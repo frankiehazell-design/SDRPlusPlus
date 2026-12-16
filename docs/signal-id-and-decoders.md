@@ -657,6 +657,37 @@ That pattern is local mains-powered electronics (switch-mode power supplies, LED
 
   Synthetic held-out accuracy stays at 99.8%.
 
+### `utility_decoder` (new: one module, many small decoders)
+
+One module with a mode list. Pick a mode and the module tunes a VFO at that mode's sample rate. Results appear in a
+table and can be logged to `utility/utility_log.csv`. Pictures (Feld Hell) are saved in `utility/`. When the
+identifier names one of these signals, "Open decoder" opens the module in the right mode (`utility_decoder:<mode>`).
+All modes have tests in `decoder_modules/utility_decoder/test/util_test.cpp`, using generated signals with noise.
+
+| Mode | What it shows | Notes |
+|---|---|---|
+| DTMF | keypad digits | runs of 7 or more digits are hidden (likely phone numbers) |
+| 5-tone selcall | ZVEI / CCIR / EEA sequences, 1750 Hz bursts | system found from the tones |
+| MDC1200, FleetSync II | unit IDs and message type | no GPS positions or message text |
+| ELT 121.5/243 | swept-tone distress beacons | alerts; tests happen in the first 5 minutes of the hour |
+| ILS localiser / glideslope | left/right or above/below, Morse ident | |
+| FT8, FT4 | messages per slot | ft8_lib (MIT) vendored in `src/ft8lib`; needs the PC clock right to a second |
+| WSPR | callsign, locator, power | type 1 messages; Fano decoder written here, encoder as in JTEncode |
+| NAVTEX | station, subject, number, text | 490/518 kHz and 4209.5 kHz: HF reception needed |
+| MSF 60 kHz | date and time | needs direct sampling or an upconverter, and a big aerial |
+| Olivia, Contestia | text | 32/1000, 16/500, 8/500, 8/250; finds up to +-2 tones of mistuning |
+| MFSK16, MFSK32 | text | follows the timing and offset with the best Viterbi fit |
+| Feld Hell | a picture of the text | read by eye; saved as `utility/hell_*.png` |
+
+The identifier names these by place and shape:
+- FT8, FT4 and WSPR come from the standard dial frequencies (signal 0.1-3.1 kHz above the dial).
+- NAVTEX and MSF come from their frequencies.
+- Olivia comes from about 1 kHz or 500 Hz of steady tones in an HF data segment (a guess, under 0.5 confidence).
+- In FM audio, it looks for DTMF pairs, selcall tones and 1200 Bd AFSK.
+- ILS, glideslope and 121.5/243 MHz go by frequency.
+
+Hell and MFSK16 have no automatic rule: their rates are below what the analysis can measure. Choose them by hand.
+
 ## Legal note
 
 Spotting and labelling signal types is generally fine. Decoding the **contents** of some services (TETRA in particular, and in some countries ACARS too) can be illegal to listen to, record or pass on without authorisation, depending on the country. Check the rules where you live before using the decoders on live traffic. Pager decoding here is metadata only and never shows message text. 406 MHz beacon alerts are for the rescue services: the decoder is for interest and for checking your own beacon's self-test.

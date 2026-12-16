@@ -438,6 +438,32 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Narrow amateur and utility data by frequency
+    {
+        printf("Narrow data by frequency\n");
+        struct Case {
+            double f, bw;
+            const char* decoder;
+        };
+        std::vector<Case> cases = { { 14.0755e6, 1800, "utility_decoder:ft8" }, { 50.3145e6, 900, "utility_decoder:ft8" },
+                                    { 144.1716e6, 600, "utility_decoder:ft4" }, { 14.09710e6, 150, "utility_decoder:wspr" },
+                                    { 518.0e3, 300, "utility_decoder:navtex" }, { 60.0e3, 60, "utility_decoder:msf" },
+                                    { 14.1060e6, 1000, "utility_decoder:olivia_32_1000" }, { 7.0460e6, 500, "utility_decoder:olivia_16_500" },
+                                    { 14.2000e6, 2700, "" } };   // SSB segment: not sent to the Utility Decoder
+        for (auto& c : cases) {
+            sigid::Features f;
+            f.bandwidthHz = c.bw;
+            f.snrDb = 20;
+            f.envelopeCv = 0.3f;
+            f.envelopeCvNoise = 0.1f;
+            f.carrierRatio = 0.1f;
+            auto r = sigid::classify(f, c.f);
+            bool ok = *c.decoder ? r.decoder == c.decoder : r.decoder.rfind("utility_decoder", 0) != 0;
+            printf("  %s %.4f MHz, %.0f Hz: %s -> %s\n", ok ? "ok  " : "FAIL", c.f / 1e6, c.bw, r.label.c_str(), r.decoder.c_str());
+            if (!ok) { failures++; }
+        }
+    }
+
     // Naming a TETRA signal's cell from what the TETRA decoder decoded
     {
         printf("TETRA cells\n");
