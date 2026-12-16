@@ -281,9 +281,13 @@ namespace tetra {
 
     void Receiver::handleAach(const float* soft30) {
         uint16_t info;
-        if (!decodeAach(soft30, scramb, info)) { return; }
         // Frame 18 uses a different header meaning and carries no downlink usage marker
         if (fn == 18) { return; }
+        if (!decodeAach(soft30, scramb, info)) {
+            cell.missedUsage[tn - 1]++;
+            cell.slotUsage[tn - 1] = SlotUsage::Unknown;
+            return;
+        }
         int hdr = (info >> 12) & 3;
         int f1 = (info >> 6) & 0x3f;
         SlotUsage u;
@@ -294,6 +298,8 @@ namespace tetra {
         else if (f1 == 3) { u = SlotUsage::Reserved; }
         else { u = SlotUsage::Traffic; }
         cell.slotUsage[tn - 1] = u;
+        cell.usageSamples[tn - 1]++;
+        if (u == SlotUsage::Traffic) { cell.trafficSamples[tn - 1]++; }
     }
 
     void Receiver::handleBlock(const std::vector<uint8_t>& b) {
@@ -325,11 +331,11 @@ namespace tetra {
         cell.freqOffset = take(2);
         cell.duplexSpacing = take(3);
         cell.reverseOperation = take(1) != 0;
-        take(2);   // number of secondary control channels
+        cell.secondaryChannels = take(2);
         int txp = take(3);
         int rxl = take(4);
-        take(4);   // access parameter
-        take(4);   // radio downlink timeout
+        cell.accessParameter = take(4);
+        cell.downlinkTimeout = take(4);
         cell.cckValid = take(1) != 0;
         cell.cckOrHyperframe = take(16);
 

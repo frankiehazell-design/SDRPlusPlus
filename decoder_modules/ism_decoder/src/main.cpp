@@ -96,6 +96,7 @@ private:
         double freqMHz, snrDb;
         ism::Analysis a;
         std::string decoded;
+        ism::RemoteBurst burst;
     };
     struct Sensor {
         ism::Reading last;
@@ -145,10 +146,14 @@ private:
 
     void handlePacket(const ism::Packet& p) {
         auto a = ism::analyse(p);
-        record(a, ism::decodeDevices(a), p.freqOffsetHz, p.snrDb);
+        auto readings = ism::decodeDevices(a);
+        auto burst = ism::remoteBurst(p);
+        if (!readings.empty() && readings.front().model != "EV1527 / PT2262") { burst = {}; }
+        record(a, readings, p.freqOffsetHz, p.snrDb, burst);
     }
 
-    void record(const ism::Analysis& a, const std::vector<ism::Reading>& readings, double offsetHz, double snrDb) {
+    void record(const ism::Analysis& a, const std::vector<ism::Reading>& readings, double offsetHz, double snrDb,
+                ism::RemoteBurst burst = {}) {
         packets++;
         ism::Packet p;
         p.snrDb = snrDb;
@@ -167,8 +172,17 @@ private:
             if (!dec.empty()) { dec += ", "; }
             dec += r.model + " " + r.id;
         }
-        if (readings.empty() && !showUnknown) { return; }
-        log.push_front({ clockNow(), f, p.snrDb, a, dec });
+        if (burst.repeats) {
+            const char* family = readings.empty() ? "Possible remote" : "EV1527 / PT2262";
+            if (readings.empty()) { dec = family; }
+            char summary[180];
+            snprintf(summary, sizeof(summary), "%s   %.5f MHz   %.1f dB SNR   %d symbols x %d   %d us/symbol",
+                     family, f, snrDb, burst.symbols, burst.repeats, burst.periodUs);
+            lastRemote = clockNow() + "   " + summary;
+            remoteCount++;
+        }
+        if (readings.empty() && !burst.repeats && !showUnknown) { return; }
+        log.push_front({ clockNow(), f, p.snrDb, a, dec, burst });
         if (log.size() > 500) { log.pop_back(); }
     }
 
@@ -190,7 +204,7 @@ private:
         if (ImGui::Button(CONCAT("868.3 MHz##ism_868_", _this->name), ImVec2(w / 3 - 4, 0))) { tuner::tune(tuner::TUNER_MODE_NORMAL, _this->name, 868.3e6); }
         ImGui::SameLine();
         if (ImGui::Button(CONCAT("315 MHz##ism_315_", _this->name), ImVec2(w / 3 - 4, 0))) { tuner::tune(tuner::TUNER_MODE_NORMAL, _this->name, 315.0e6); }
-        ImGui::TextDisabled("The VFO is 200 kHz wide; devices anywhere inside it are heard.");
+        ImGui::TextWrapped("Key fobs and garage remotes send short bursts. Stay on the device frequency while testing your remote.");
         ImGui::LeftLabel("Threshold (dB)");
         ImGui::FillWidth();
         if (ImGui::SliderFloat(CONCAT("##ism_thr_", _this->name), &_this->thresholdDb, 3.0f, 20.0f, "%.0f")) {
@@ -200,12 +214,14 @@ private:
         }
         ImGui::Text("Noise floor: %.1f dB", _this->det.noiseDb());
         ImGui::Text("Packets: %llu, decoded: %llu", (unsigned long long)_this->packets, (unsigned long long)_this->decoded);
-        if (ImGui::Checkbox(CONCAT("Show sensor window##ism_show_", _this->name), &_this->showWindow)) { _this->save(); }
+        if (ImGui::Checkbox(CONCAT("Show sensors and remotes##ism_show_", _this->name), &_this->showWindow)) { _this->save(); }
         if (ImGui::Checkbox(CONCAT("Log unknown packets##ism_unk_", _this->name), &_this->showUnknown)) { _this->save(); }
         if (ImGui::Button(CONCAT("Clear##ism_clear_", _this->name), ImVec2(w, 0))) {
             std::lock_guard<std::mutex> lck(_this->mtx);
             _this->log.clear();
             _this->sensors.clear();
+            _this->lastRemote.clear();
+            _this->remoteCount = 0;
         }
         ImGui::TextDisabled("OOK: Nexus, Prologue, EV1527. FSK (868 MHz): Fine Offset WH31E, LaCrosse TX29/TX35, Bresser 5-in-1/6-in-1.");
         if (!_this->enabled) { style::endDisabled(); }
@@ -226,11 +242,16 @@ private:
 
     void drawWindow() {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 1000, vp->WorkPos.y + 90), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize(ImVec2(960, 600), ImGuiCond_FirstUseEver);
+        const float w = (std::min)(960.0f, vp->WorkSize.x - 32);
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - w - 16, vp->WorkPos.y + 90), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(w, (std::min)(600.0f, vp->WorkSize.y - 106)), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowBgAlpha(1.0f);
         bool open = true;
-        if (ImGui::Begin(CONCAT("ISM sensors##", name), &open)) {
+        if (ImGui::Begin(CONCAT("ISM sensors and remotes##", name), &open)) {
+            ImGui::Text("Remote activity  |  %llu bursts", (unsigned long long)remoteCount);
+            if (lastRemote.empty()) { ImGui::TextDisabled("Waiting for repeated PWM frames"); }
+            else { ImGui::TextWrapped("%s", lastRemote.c_str()); }
+            ImGui::TextDisabled("Key fobs, garage remotes, doorbells and sensors can share a format.");
             heading("Devices");
             drawSensors();
             heading("Packets");
@@ -304,7 +325,7 @@ private:
             ImGui::TableSetupColumn("SNR", ImGuiTableColumnFlags_WidthFixed, 40);
             ImGui::TableSetupColumn("Coding", ImGuiTableColumnFlags_WidthFixed, 190);
             ImGui::TableSetupColumn("Device", ImGuiTableColumnFlags_WidthFixed, 150);
-            ImGui::TableSetupColumn("Bits (first rows)", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("Frame details", ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableHeadersRow();
             for (const auto& l : log) {
                 ImGui::TableNextRow();
@@ -325,6 +346,10 @@ private:
                 if (l.decoded.empty()) { ImGui::TextDisabled("unknown"); }
                 else { ImGui::TextUnformatted(l.decoded.c_str()); }
                 ImGui::TableSetColumnIndex(5);
+                if (l.burst.repeats) {
+                    ImGui::Text("%d symbols x %d, %d us/symbol", l.burst.symbols, l.burst.repeats, l.burst.periodUs);
+                    continue;
+                }
                 std::string rows;
                 for (size_t i = 0; i < a.rows.size() && i < 3; i++) {
                     if (i) { rows += "  "; }
@@ -347,6 +372,8 @@ private:
 
     std::mutex mtx;
     std::deque<PacketLog> log;
+    std::string lastRemote;
+    uint64_t remoteCount = 0;
     std::map<std::string, Sensor> sensors;
     std::atomic<uint64_t> packets { 0 }, decoded { 0 };
 

@@ -177,6 +177,21 @@ static void testDevices() {
         if (!r.readings.empty()) { printf("  %s %s %s\n", r.readings[0].model.c_str(), r.readings[0].id.c_str(), r.readings[0].extra.c_str()); }
     }
     {
+        auto r = decode(signal(ev1527Tx(0xA5C3B2, 480), 20));
+        auto b = r.packets.empty() ? RemoteBurst{} : remoteBurst(r.packets.front());
+        CHECK(b.symbols == 24 && b.repeats >= 6 && !r.readings.empty(), "slow remote repeats %d", b.repeats);
+        Packet p;
+        for (int i = 0; i < 2; ++i) {
+            for (int j = 0; j < 12; ++j) { p.pulses.push_back(j%2 ? Pulse{300,600} : Pulse{600,300}); }
+            p.pulses.push_back({300,9000});
+            CHECK(remoteBurst(p).repeats == (i ? 2 : 0), "12-symbol remote, pass %d", i);
+        }
+        p.pulses[1] = {600,300};
+        CHECK(!remoteBurst(p).repeats, "different frames");
+        p.pulses[1] = {300,300};
+        CHECK(!remoteBurst(p).repeats, "bad timing");
+    }
+    {
         auto bits = bitsOf(0xD3A55A0F12345678ull, 64);
         auto r = decode(signal(manchesterTx(bits, 250), 20));
         CHECK(!r.analyses.empty() && r.analyses[0].coding == Coding::Manchester, "manchester coding %s", r.analyses.empty() ? "-" : codingName(r.analyses[0].coding));

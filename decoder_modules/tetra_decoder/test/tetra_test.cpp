@@ -128,7 +128,7 @@ static std::vector<uint8_t> sysinfoPdu(const CellParams& c, int hyperframe) {
     uintToBits(c.offset, 2, b);
     uintToBits(c.duplex, 3, b);
     uintToBits(0, 1, b);          // reverse operation
-    uintToBits(0, 2, b);          // secondary control channels
+    uintToBits(2, 2, b);          // secondary control channels
     uintToBits(5, 3, b);          // MS max power: 35 dBm
     uintToBits(4, 4, b);          // rxlev access min: -105 dBm
     uintToBits(7, 4, b);          // access parameter
@@ -344,6 +344,9 @@ static void testCleanChain() {
            (unsigned long long)c.sysinfoBlocks, (unsigned long long)gen.sysinfoSent,
            (unsigned long long)c.blocksOk, (unsigned long long)c.blocksFailed, pe, fe);
     CHECK(c.haveSync && c.haveSysinfo, "no SYNC/SYSINFO decoded");
+    CHECK(c.secondaryChannels == 2 && c.accessParameter == 7 && c.downlinkTimeout == 3, "SYSINFO access fields");
+    CHECK(c.usageSamples[0] && !c.trafficSamples[0] && c.trafficSamples[1] &&
+          c.trafficSamples[1] == c.usageSamples[1] && !c.trafficSamples[2], "slot traffic accounting");
     CHECK(c.syncBlocks + 1 >= gen.syncSent, "missed SYNC blocks");
     CHECK(c.mcc == 234 && c.mnc == 10 && c.colourCode == 17, "MCC/MNC/CC %d/%d/%d", c.mcc, c.mnc, c.colourCode);
     CHECK(c.locationArea == 1234, "LA %d", c.locationArea);

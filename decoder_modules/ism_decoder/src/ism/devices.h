@@ -4,6 +4,12 @@
 #include <vector>
 
 namespace ism {
+    struct RemoteBurst {
+        int symbols = 0, repeats = 0, periodUs = 0;
+    };
+    // Timing evidence only. A matching waveform does not identify the appliance.
+    RemoteBurst remoteBurst(const Packet& packet);
+
     struct Reading {
         std::string model;   // e.g. "Nexus-TH"
         std::string id;      // device identity shown to the user

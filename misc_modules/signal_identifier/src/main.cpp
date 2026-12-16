@@ -21,6 +21,7 @@
 #include "sigid/sigid.h"
 #include "sigid/bandmap.h"
 #include "sigid/marks.h"
+#include "sigid/labels.h"
 #include "sigid/autorec.h"
 #include "sigid/tetracell.h"
 #include <ctime>
@@ -839,8 +840,18 @@ private:
     void drawLabels(const ImGui::WaterFall::FFTRedrawArgs& args, const std::vector<sigid::TrackedSignal>& sigs) {
         ImDrawList* dl = args.window->DrawList;
         float rowH = ImGui::GetTextLineHeight() + 2.0f;
-        std::vector<float> rowEnd; // stagger overlapping labels into rows
-        for (const auto& s : sigs) {
+        sigid::LabelLayout layout;
+        std::vector<const sigid::TrackedSignal*> order;
+        for (const auto& s : sigs) { order.push_back(&s); }
+        std::stable_sort(order.begin(), order.end(), [](auto a, auto b) {
+            if (a->activeNow != b->activeNow) { return a->activeNow; }
+            if (a->lastSeen != b->lastSeen) { return a->lastSeen > b->lastSeen; }
+            if (a->cls.unsure.empty() != b->cls.unsure.empty()) { return a->cls.unsure.empty(); }
+            return a->snrDb > b->snrDb;
+        });
+        dl->PushClipRect(args.min, args.max, true);
+        for (const auto* item : order) {
+            const auto& s = *item;
             if (activeOnly && !s.activeNow) { continue; }
             double lo = s.freqHz - s.bandwidthHz / 2.0, hi = s.freqHz + s.bandwidthHz / 2.0;
             if (hi < args.lowFreq || lo > args.highFreq) { continue; }
@@ -851,17 +862,19 @@ private:
 
             char text[96];
             // A "?" marks an unsure answer (the tooltip says what else it might be)
-            snprintf(text, sizeof(text), "%s%s %d%%", s.cls.label.c_str(), s.cls.unsure.empty() ? "" : "?",
+            snprintf(text, sizeof(text), "%s%s %d%%", sigid::overlayName(s.cls), s.cls.unsure.empty() ? "" : "?",
                      (int)std::round(s.cls.confidence * 100.0f));
             ImVec2 ts = ImGui::CalcTextSize(text);
             float cx = (x0 + x1) / 2.0f;
+            if (ts.x + 6 > args.max.x - args.min.x) { continue; }
             float tx0 = std::clamp(cx - ts.x / 2.0f - 3.0f, args.min.x, args.max.x - ts.x - 6.0f);
-
-            size_t row = 0;
-            while (row < rowEnd.size() && rowEnd[row] > tx0) { row++; }
-            if (row == rowEnd.size()) { rowEnd.push_back(0.0f); }
-            rowEnd[row] = tx0 + ts.x + 10.0f;
-            float y0 = args.min.y + 2.0f + row * rowH;
+            float y0 = args.min.y + 2;
+            const float bottom = args.min.y + 0.40f * (args.max.y - args.min.y);
+            bool placed = false;
+            for (int row = 0; row < 2 && y0 + ts.y <= bottom; ++row, y0 += rowH) {
+                if (layout.place(tx0, y0, ts.x+6, ts.y, s.cls)) { placed = true; break; }
+            }
+            if (!placed) { continue; }
 
             int alpha = s.activeNow ? 255 : 120;
             dl->AddRectFilled(ImVec2(x0, args.min.y), ImVec2(x1, args.max.y), labelColor(s, s.activeNow ? 28 : 12));
@@ -869,6 +882,7 @@ private:
             dl->AddText(ImVec2(tx0 + 3.0f, y0), IM_COL32(0, 0, 0, 255), text);
             hitBoxes.push_back({ ImVec2(tx0, y0), ImVec2(tx0 + ts.x + 6.0f, y0 + ts.y), s });
         }
+        dl->PopClipRect();
     }
 
     // ---- Boxes on the waterfall ---------------------------------------------
@@ -905,11 +919,18 @@ private:
         float th = ImGui::GetTextLineHeight();
         std::map<int, size_t> newest;
         for (size_t i = 0; i < ms.size(); i++) { newest[ms[i].signalId] = i; }
-        std::vector<std::pair<ImVec2, ImVec2>> tags;
+        sigid::LabelLayout layout;
+        std::vector<size_t> order;
+        for (size_t i = 0; i < ms.size(); i++) { order.push_back(i); }
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            if (ms[a].lastLine != ms[b].lastLine) { return ms[a].lastLine > ms[b].lastLine; }
+            return ms[a].snrDb > ms[b].snrDb;
+        });
 
         dl->PushClipRect(args.min, args.max, true);
-        for (size_t i = 0; i < ms.size(); i++) {
+        for (size_t i : order) {
             const sigid::Mark& m = ms[i];
+            if (m.cls.label == "Signal") { continue; }
             double shift = centreNow - m.centreHz;
             double lo = m.freqHz - m.bandwidthHz / 2.0 + shift, hi = m.freqHz + m.bandwidthHz / 2.0 + shift;
             if (hi < args.lowFreq || lo > args.highFreq) { continue; }
@@ -928,23 +949,15 @@ private:
 
             // A tag on the newest box of each signal, and on any box tall enough to hold one without clutter
             if (newest[m.signalId] != i && (y1 - y0) < 3.0f * th) { continue; }
-            const char* text = m.cls.label.c_str();
+            const char* text = sigid::overlayName(m.cls);
             ImVec2 tsz = ImGui::CalcTextSize(text);
             float tx = std::clamp(x0, args.min.x, std::max(args.min.x, args.max.x - tsz.x - 6.0f));
             float ty = y0 + 1.0f;
-            bool clash = true;
-            for (int k = 0; k < 4 && clash; k++) {
-                clash = false;
-                for (const auto& [a, b] : tags) {
-                    if (tx < b.x && tx + tsz.x + 6.0f > a.x && ty < b.y && ty + tsz.y > a.y) { clash = true; break; }
-                }
-                if (clash) { ty += th + 2.0f; }
-            }
-            if (clash || ty + tsz.y > args.max.y) { continue; }
+            if (ty + tsz.y > args.max.y || tx + tsz.x + 6 > args.max.x ||
+                !layout.place(tx, ty, tsz.x+6, tsz.y, m.cls)) { continue; }
             ImVec2 a(tx, ty), b(tx + tsz.x + 6.0f, ty + tsz.y);
             dl->AddRectFilled(a, b, labelColor(s, 220));
             dl->AddText(ImVec2(tx + 3.0f, ty), IM_COL32(0, 0, 0, 255), text);
-            tags.push_back({ a, b });
             hitBoxes.push_back({ a, b, s });
         }
         dl->PopClipRect();

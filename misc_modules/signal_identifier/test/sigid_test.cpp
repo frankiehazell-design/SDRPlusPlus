@@ -4,6 +4,7 @@
 #include "sigid/sigid.h"
 #include "sigid/bandmap.h"
 #include "sigid/marks.h"
+#include "sigid/labels.h"
 #include "sigid/autorec.h"
 #include "sigid/tetracell.h"
 #include <filesystem>
@@ -77,6 +78,22 @@ static bool writeWav(const std::string& path, const Scene& s) {
 }
 
 int main(int argc, char** argv) {
+    {
+        sigid::LabelLayout layout;
+        sigid::Classification ism, unknown, other;
+        ism.label = "ISM device (433/868 MHz)";
+        ism.decoder = "ism_decoder";
+        unknown.label = "Signal";
+        other.label = "NFM";
+        bool ok = !layout.place(100,0,80,16,unknown) && layout.place(100,0,100,16,ism);
+        for (int i = 0; i < 40; ++i) {
+            ok &= !layout.place(100+i, (i%2)*18,100,16,ism);
+        }
+        ok &= layout.place(110,18,50,16,other) && layout.place(360,0,100,16,ism)
+            && layout.place(100,80,100,16,ism);
+        printf("  %s dense ISM labels and separate bursts\n",ok ? "ok  " : "FAIL");
+        if (!ok) { failures++; }
+    }
     // sigid_test --wav <folder>: write a UHF test scene for SDR++'s File Source
     if (argc == 3 && std::string(argv[1]) == "--wav") {
         Scene s(390.0e6, 2.0);

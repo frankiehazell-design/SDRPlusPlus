@@ -36,6 +36,7 @@ namespace tetra {
         int freqOffset = 0;
         int duplexSpacing = 0;
         bool reverseOperation = false;
+        int secondaryChannels = 0, accessParameter = 0, downlinkTimeout = 0;
         double downlinkHz = 0.0;
         double uplinkHz = 0.0;           // 0 if not defined
         int msTxPowerMaxDbm = 0;         // 0 if reserved
@@ -52,6 +53,7 @@ namespace tetra {
         // Activity
         SlotUsage slotUsage[4] = { SlotUsage::Unknown, SlotUsage::Unknown, SlotUsage::Unknown, SlotUsage::Unknown };
         uint64_t bursts = 0;
+        uint64_t usageSamples[4] = {}, trafficSamples[4] = {}, missedUsage[4] = {};
         uint64_t syncBlocks = 0;
         uint64_t sysinfoBlocks = 0;
         uint64_t blocksOk = 0;

@@ -37,6 +37,10 @@ An NFM voice label means the demodulated audio has speech-like characteristics. 
 
 Use **Auto** to adjust the spectrum levels, **Fit** to restore the full span, and **Home** to toggle waterfall history. On smaller screens, signal markers are also available under **Display → Mark signal peaks**.
 
+**TETRA Decoder → Show cell details** displays broadcast network and channel settings, access codes and the latest usage marker for each timeslot. Traffic percentages use valid usage markers since reset or cell change. Missed markers are counted separately. A traffic assignment does not establish that someone is speaking. The decoder does not recover private calls or messages.
+
+**ISM Sensor Decoder → Show sensors and remotes** displays short bursts from low-power devices. Select the frequency printed on your remote and stay tuned while you test it. A sweep can miss a brief button press. The window shows the most recent matching burst and the packet list keeps earlier timings. **Possible remote** means at least two matching pulse-width frames. Key fobs, garage remotes, doorbells and sensors may use the same signalling, so a timing match cannot identify the appliance or establish whether a code rolls.
+
 # Installing
 
 ## Nightly Builds

@@ -3,6 +3,45 @@
 #include <map>
 
 namespace ism {
+    RemoteBurst remoteBurst(const Packet& packet) {
+        // Check both halves of each PWM symbol. Require a stable period,
+        // complementary widths, a sync gap and two matching nonconstant frames.
+        RemoteBurst best;
+        std::map<std::vector<uint8_t>, RemoteBurst> groups;
+        std::vector<uint8_t> pattern;
+        int period = 0;
+        bool valid = true, mixed = false;
+        for (const auto& p : packet.pulses) {
+            if (p.gapUs >= 3000 && p.gapUs > period * 3) {
+                if (valid && mixed && pattern.size() >= 12 && pattern.size() <= 80 &&
+                    p.pulseUs * 2 < period && p.pulseUs * 8 >= period) {
+                    auto& group = groups[pattern];
+                    if (!group.repeats) { group = { (int)pattern.size(), 0, period }; }
+                    if (period * 10 >= group.periodUs * 9 && period * 10 <= group.periodUs * 11) {
+                        if (++group.repeats >= 2 && group.repeats > best.repeats) { best = group; }
+                    }
+                }
+                pattern.clear();
+                period = 0;
+                valid = true;
+                mixed = false;
+                continue;
+            }
+            if (!valid) { continue; }
+            int sum = p.pulseUs + p.gapUs;
+            if (!period) { period = sum; }
+            int small = p.pulseUs < p.gapUs ? p.pulseUs : p.gapUs;
+            if (sum < 400 || sum > 2400 || sum * 5 < period * 4 || sum * 5 > period * 6 ||
+                small * 6 < sum || small * 10 > sum * 4 || pattern.size() >= 80) {
+                valid = false;
+                continue;
+            }
+            pattern.push_back(p.pulseUs > p.gapUs);
+            mixed |= pattern.front() != pattern.back();
+        }
+        return best;
+    }
+
     std::vector<Bits> repeatedRows(const Analysis& a, int bitCount, int n) {
         std::map<std::vector<uint8_t>, int> seen;
         std::vector<Bits> out;

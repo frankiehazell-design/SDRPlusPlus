@@ -27,7 +27,7 @@ namespace ism {
         std::function<void(const Packet&)> onPacket;
         double noiseDb() const;
         float thresholdDb = 6.0f;   // pulse start, above the noise floor
-        int endGapUs = 12000;       // a gap this long ends a packet
+        int endGapUs = 18000;       // keep repeated remote frames with 15-16 ms sync gaps together
 
     private:
         void finish();

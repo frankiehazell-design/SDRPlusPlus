@@ -221,8 +221,8 @@ private:
         checkRetune();
         // First time: open at the right-hand side, clear of other decoder windows
         const ImGuiViewport* vp = ImGui::GetMainViewport();
-        const float w = (std::min)(520.0f, vp->WorkSize.x - 24.0f);
-        const float h = (std::min)(420.0f, vp->WorkSize.y * 0.4f);
+        const float w = (std::min)(600.0f, vp->WorkSize.x - 24.0f);
+        const float h = (std::min)(680.0f, vp->WorkSize.y - 160.0f);
         ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - w - 16, vp->WorkPos.y + vp->WorkSize.y - h - 72), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2(w,h), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowBgAlpha(1.0f);
@@ -247,10 +247,22 @@ private:
             snprintf(b, sizeof(b), "MCC %d, MNC %d%s%s", c.mcc, c.mnc, country.empty() ? "" : " (", country.c_str());
             row("Network", std::string(b) + (country.empty() ? "" : ")"));
             row("Colour code", std::to_string(c.colourCode));
+            snprintf(b, sizeof(b), "System %d, sharing %d, service level %d, neighbour broadcast %d",
+                     c.systemCode, c.sharingMode, c.cellServiceLevel, c.neighbourBroadcast);
+            row("SYNC codes", b);
+            row("Late entry", c.lateEntry ? "Enabled" : "Disabled");
             if (c.haveSysinfo) {
                 row("Location area", std::to_string(c.locationArea));
                 row("Main carrier (downlink)", mhz(c.downlinkHz));
                 row("Uplink", c.uplinkHz > 0 ? mhz(c.uplinkHz) : "not defined");
+                snprintf(b, sizeof(b), "Band %d, carrier %d, offset code %d, duplex code %d (%s)",
+                         c.freqBand, c.mainCarrier, c.freqOffset, c.duplexSpacing, c.reverseOperation ? "reverse" : "normal");
+                row("Channel plan", b);
+                row("Secondary controls", std::to_string(c.secondaryChannels));
+                snprintf(b, sizeof(b), "Access %d, downlink timeout %d, subscriber mask 0x%04X",
+                         c.accessParameter, c.downlinkTimeout, (unsigned)c.subscriberClass);
+                row("SYSINFO codes", b);
+                row(c.cckValid ? "CCK identifier" : "Hyperframe", std::to_string(c.cckOrHyperframe));
                 row("Services", tetra::serviceDetailsText(c.serviceDetails));
                 row("Air encryption (cell)", (c.serviceDetails & 2) ? "Supported" : "Not supported");
                 snprintf(b, sizeof(b), "%d dBm", c.msTxPowerMaxDbm);
@@ -268,12 +280,17 @@ private:
                 row("Air encryption (observed)", b);
             }
 
-            std::string ts;
             for (int i = 0; i < 4; i++) {
-                if (i) { ts += "   "; }
-                ts += "TS" + std::to_string(i + 1) + ": " + tetra::slotUsageName(c.slotUsage[i]);
+                const auto n = c.usageSamples[i];
+                std::string label = "Timeslot " + std::to_string(i+1);
+                if (n) {
+                    snprintf(b, sizeof(b), "%s | %.1f%% traffic in %llu valid markers, %llu missed",
+                             tetra::slotUsageName(c.slotUsage[i]), 100.0*c.trafficSamples[i]/n,
+                             (unsigned long long)n, (unsigned long long)c.missedUsage[i]);
+                    row(label.c_str(), b);
+                }
+                else { row(label.c_str(), "Waiting for a valid usage marker"); }
             }
-            row("Timeslots", ts);
 
             snprintf(b, sizeof(b), "TN %d  FN %d  MN %d", c.tn, c.fn, c.mn);
             row("TDMA time", b);
