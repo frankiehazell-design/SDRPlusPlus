@@ -684,6 +684,7 @@ All modes have tests in `decoder_modules/utility_decoder/test/util_test.cpp`, us
 | Radiosondes M10, M20 | serial number, position, height | 9600 Bd biphase; checksum from rs1729's decoder |
 | Radiosonde DFM | position, height, time | 2500 Bd Manchester, Hamming (8,4) corrects one bit per word |
 | Radiosonde iMet | position, height, satellites, time | 1200 Bd Bell 202 tones over FM, CRC-16 |
+| D-STAR headers | MY/suffix, UR, RPT1/RPT2, data and emergency flags | 4800 bit/s GMSK; descrambled, de-interleaved, Viterbi, CRC; voice not decoded |
 
 The identifier names these by place and shape:
 - FT8, FT4 and WSPR come from the standard dial frequencies (signal 0.1-3.1 kHz above the dial).
@@ -694,6 +695,23 @@ The identifier names these by place and shape:
 - Wireless M-Bus and Z-Wave go by their 868 MHz channels.
 - In 400-406 MHz, sondes go by symbol rate: 4800 Bd RS41 (Radiosonde Decoder), 9600 Bd M10/M20, 2500 Bd DFM, 1200 Bd iMet.
 - Around 433.92 MHz, bursts go to the ISM Decoder, which now also reads tyre-pressure sensors (below).
+
+Other modules gained modes in the same batch:
+- **ADS-B decoder: Mode S Comm-B (DF20/21).** When a radar asks an aircraft for its Enhanced Surveillance registers, the
+  reply carries one of BDS 2,0 (callsign), 4,0 (autopilot selected altitude), 5,0 (roll, track, ground speed, true
+  airspeed) or 6,0 (magnetic heading, IAS, Mach). Replies don't say which register they hold, so each is checked for
+  plausibility (status bits, reserved bits, ranges, IAS against Mach); one that fits both 5,0 and 6,0 is ignored. The
+  radar view's tooltip shows the extra fields. Tested against pyModeS's example messages.
+- **DMR decoder: Yaesu System Fusion (YSF).** Finds the frame sync and decodes the FICH (Golay(24,12), K=5
+  convolutional code, interleaving and CRC as in MMDVMHost): header, voice or terminator, call mode, data type and
+  digital squelch code. A change is reported, not every frame. Callsigns are not decoded.
+- **APRS decoder: 9600 and 4800 Bd G3RUH packet.** Runs beside the 1200 Bd AFSK demodulator: FM discriminator, 6 kHz
+  low-pass, bit clock from zero crossings, the x^17 + x^12 + 1 descrambler, then the same HDLC and AX.25. 4800 Bd is
+  for satellites that use it for AX.25 telemetry. Set the bandwidth to 20 kHz for 9600 Bd. Tests: 20/20 at 15 dB,
+  18/20 at 12 dB, 7/20 at 9 dB (SNR in 20 kHz).
+- The identifier sends D-STAR (found by its frame sync) to the Utility Decoder and YSF to the DMR decoder. 9600 Bd in
+  the 2 m / 70 cm bands is **9600 Bd packet (G3RUH)**. 1200, 4800 or 9600 Bd in the satellite sub-bands (145.8–146.0,
+  435–438 MHz) is **Amateur satellite telemetry (AX.25, likely)**. Both go to the APRS decoder.
 
 Hell and MFSK16 have no automatic rule: their rates are below what the analysis can measure. Choose them by hand.
 

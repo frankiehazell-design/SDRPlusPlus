@@ -11,6 +11,7 @@
 #include "wmbus.h"
 #include "zwave.h"
 #include "sondes.h"
+#include "dstar.h"
 
 namespace util {
     template <class M>
@@ -97,6 +98,9 @@ namespace util {
               "Graw DFM-06/09/17 (2500 Bd Manchester, Hamming coded).", []() -> std::unique_ptr<Mode> { return std::make_unique<DfmMode>(); } },
             { "imet", "Radiosonde iMet", "Radiosondes", 48000, 20000, { { "403.00 MHz", 403.0e6 } },
               "InterMet iMet-1/iMet-4 (1200 Bd Bell 202 tones over FM).", []() -> std::unique_ptr<Mode> { return std::make_unique<ImetMode>(); } },
+            { "dstar", "D-STAR headers", "Amateur digital", 48000, 7000, { { "145.6125 MHz", 145.6125e6 }, { "438.4875 MHz", 438.4875e6 } },
+              "Callsigns from each transmission's header (MY, UR, repeaters). Voice is not decoded.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<DstarMode>(); } },
         };
         return m;
     }

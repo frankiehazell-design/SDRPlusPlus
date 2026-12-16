@@ -67,6 +67,24 @@ static void testKnownMessages() {
           "velocity %.2f kt %.2f deg", mv.groundSpeedKt, mv.trackDeg);
     CHECK(mv.hasVerticalRate && mv.verticalRateFpm == -832, "vertical rate %d", mv.verticalRateFpm);
 
+    // Comm-B (DF20) registers, from pyModeS's test messages
+    {
+        Message c = decode(hex("A000083E202CC371C31DE0AA1CCF").data(), 0x123456);
+        CHECK(c.bds == 0x20 && c.callsign == "KLM1017", "BDS 2,0: %02X %s", c.bds, c.callsign.c_str());
+        c = decode(hex("A000029C85E42F313000007047D3").data(), 0x123456);
+        CHECK(c.bds == 0x40 && c.selectedAltFt == 3008, "BDS 4,0: %02X %d", c.bds, c.selectedAltFt);
+        c = decode(hex("A000139381951536E024D4CCF6B5").data(), 0x123456);
+        CHECK(c.bds == 0x50 && std::abs(c.rollDeg - 2.1) < 0.1 && std::abs(c.trackDeg - 114.258) < 0.1 && c.groundSpeedKt == 438 && c.tasKt == 424,
+              "BDS 5,0: %02X roll %.2f trk %.2f gs %.0f tas %.0f", c.bds, c.rollDeg, c.trackDeg, c.groundSpeedKt, c.tasKt);
+        c = decode(hex("A00004128F39F91A7E27C46ADC21").data(), 0x123456);
+        CHECK(c.bds == 0x60 && std::abs(c.magHeadingDeg - 42.715) < 0.1 && c.iasKt == 252 && std::abs(c.mach - 0.42) < 0.005,
+              "BDS 6,0: %02X hdg %.2f ias %.0f mach %.3f", c.bds, c.magHeadingDeg, c.iasKt, c.mach);
+        CHECK(c.icao == 0x123456 && c.hasAltitude, "DF20 address and altitude");
+        // An empty MB field says nothing
+        c = decode(hex("A0000000000000000000000000000").data(), 0x123456);
+        CHECK(c.bds == 0, "empty MB");
+    }
+
     // Single-bit error correction
     for (int b : { 5, 20, 60, 100, 111 }) {
         auto c = id;

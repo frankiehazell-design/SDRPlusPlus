@@ -26,6 +26,26 @@ namespace aprs {
         double bitPhase = 0;
     };
 
+    // 9600 bit/s G3RUH packet: FSK straight from the FM discriminator, scrambled with x^17 + x^12 + 1 (the
+    // receiver's descrambler undoes it whatever the starting state), then NRZI and HDLC as for 1200 Bd
+    const double G3RUH_BAUD = 9600.0;
+    class G3ruhSlicer {
+    public:
+        explicit G3ruhSlicer(double baud = G3RUH_BAUD);   // 9600, or 4800 as some satellites use
+        void push(float audio);
+        void reset();
+        // For tests: scramble a bit stream (after NRZI) as a G3RUH modem sends it
+        static std::vector<int> scramble(const std::vector<int>& levels);
+        Hdlc hdlc;
+
+    private:
+        double baud;
+        double b0, b1, b2, a1, a2;   // low-pass at 0.625 x the bit rate
+        double z1 = 0, z2 = 0;
+        double dc = 0, last = 0, bitPhase = 0;
+        uint32_t sr = 0;
+    };
+
     class Demodulator {
     public:
         Demodulator();
@@ -36,11 +56,11 @@ namespace aprs {
 
         // bytes without FCS
         std::function<void(const std::vector<uint8_t>&)> onFrame;
-        std::atomic<uint64_t> frames { 0 };
+        std::atomic<uint64_t> frames { 0 }, frames9600 { 0 };   // frames9600: 9600 and 4800 Bd
         std::atomic<float> levelDb { -100.0f };
 
     private:
-        void frameFound(const std::vector<uint8_t>& bytes);
+        void frameFound(const std::vector<uint8_t>& bytes, bool fast);
 
         std::complex<float> lastIq { 1, 0 };
         // Sliding one-bit correlators for the two tones
@@ -54,6 +74,7 @@ namespace aprs {
         float dcAvg = 0, powerAvg = 0;
 
         std::vector<AfskSlicer> slicers;
+        G3ruhSlicer g3ruh { 9600.0 }, g3ruh4800 { 4800.0 };
         struct Recent { uint16_t crc; uint64_t at; };
         std::vector<Recent> recent;
     };

@@ -198,6 +198,7 @@ private:
         if (cc >= 0) { ImGui::Text("DMR colour code: %d", cc); }
         ImGui::Text("DMR bursts: %llu", (unsigned long long)_this->rx.dmrBursts);
         ImGui::Text("NXDN frames: %llu", (unsigned long long)_this->rx.nxdnFrames);
+        ImGui::Text("YSF frames: %llu", (unsigned long long)_this->rx.ysfFrames);
         ImGui::Text("dPMR frames: %llu", (unsigned long long)_this->rx.dpmrFrames);
         if (ImGui::Checkbox(CONCAT("Show activity window##dmr_show_", _this->name), &_this->showWindow)) { _this->save(); }
         if (ImGui::Button(CONCAT("Clear##dmr_clear_", _this->name), ImVec2(w, 0))) {

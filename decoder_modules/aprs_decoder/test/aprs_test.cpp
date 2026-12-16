@@ -219,6 +219,89 @@ static bool writeWav(const std::string& path, const std::vector<cf>& iq, int rat
     return true;
 }
 
+// 9600 Bd G3RUH: HDLC + NRZI, scrambled, FM with +-3 kHz deviation, filtered like the transmitter
+static int run9600(float noiseSigma, int packets, double baud = G3RUH_BAUD) {
+    Demodulator d;
+    int got = 0;
+    d.onFrame = [&](const std::vector<uint8_t>& b) {
+        if (parseFrame(b).valid) { got++; }
+    };
+    auto infos = testInfos();
+    std::normal_distribution<float> g(0, 1);
+    for (int i = 0; i < packets; i++) {
+        auto frame = buildFrame("G4ABC-" + std::to_string(i % 15 + 1), "CQ", {}, infos[i % infos.size()]);
+        uint16_t fcs = (uint16_t)~crc16(frame.data(), (int)frame.size());
+        frame.push_back((uint8_t)(fcs & 0xFF));
+        frame.push_back((uint8_t)(fcs >> 8));
+        std::vector<int> bits;
+        auto flag = [&] { for (int b : { 0, 1, 1, 1, 1, 1, 1, 0 }) { bits.push_back(b); } };
+        for (int k = 0; k < 40; k++) { flag(); }
+        int ones = 0;
+        for (uint8_t by : frame) {
+            for (int j = 0; j < 8; j++) {
+                int b = (by >> j) & 1;
+                bits.push_back(b);
+                ones = b ? ones + 1 : 0;
+                if (ones == 5) {
+                    bits.push_back(0);
+                    ones = 0;
+                }
+            }
+        }
+        for (int k = 0; k < 4; k++) { flag(); }
+        // NRZI: a 0 changes the level
+        std::vector<int> lv;
+        int level = 0;
+        for (int b : bits) {
+            if (!b) { level ^= 1; }
+            lv.push_back(level);
+        }
+        auto sc = G3ruhSlicer::scramble(lv);
+        double spb = SAMPLE_RATE / baud * (1.0 + 50e-6), t = 0, ph = 0, y = 0;
+        double k = 0.45 * baud / 9600.0;
+        std::vector<cf> sig;
+        for (int b : sc) {
+            t += spb;
+            while ((double)sig.size() < t) {
+                y += k * ((b ? 1.0 : -1.0) - y);   // transmit filter
+                ph += 2 * PI * 3000.0 * y / SAMPLE_RATE;
+                sig.push_back(std::polar(1.0f, (float)ph));
+            }
+        }
+        std::vector<cf> buf(sig.size() + 4800);
+        for (auto& v : buf) { v = cf(noiseSigma * g(rng), noiseSigma * g(rng)); }
+        for (size_t k = 0; k < sig.size(); k++) { buf[2400 + k] += sig[k]; }
+        // Channel filter, as the VFO would apply at 20 kHz bandwidth
+        std::vector<cf> filt(buf.size());
+        cf acc = 0;
+        const int L = 3;
+        for (size_t k = 0; k < buf.size(); k++) {
+            acc += buf[k] - (k >= L ? buf[k - L] : cf(0));
+            filt[k] = acc / (float)L;
+        }
+        d.process(filt.data(), (int)filt.size());
+    }
+    return got;
+}
+
+static void test9600() {
+    int clean = run9600(0.05f, 20);
+    printf("9600 Bd G3RUH: %d of 20 clean\n", clean);
+    CHECK(clean == 20, "9600 clean: %d of 20", clean);
+    // SNR in a 20 kHz channel: signal power 1, noise 2 sigma^2 x 20/48
+    int at15 = 0;
+    for (float snr : { 20.0f, 15.0f, 12.0f, 9.0f }) {
+        float sigma = std::sqrt(1.0f / std::pow(10.0f, snr / 10.0f) / 2.0f * 48.0f / 20.0f);
+        int r = run9600(sigma, 20);
+        if (snr == 15.0f) { at15 = r; }
+        printf("  %4.0f dB: %d of 20\n", snr, r);
+    }
+    CHECK(at15 >= 18, "9600 at 15 dB: %d of 20", at15);
+    int r4800 = run9600(0.05f, 20, 4800.0);
+    printf("4800 Bd G3RUH: %d of 20\n", r4800);
+    CHECK(r4800 == 20, "4800: %d of 20", r4800);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--wav") {
         // 30 s at 480 kHz centred on 144.800 MHz; the APRS channel is at the centre
@@ -252,6 +335,7 @@ int main(int argc, char** argv) {
 
     testParsing();
     testDemod();
+    test9600();
     if (failures) {
         printf("%d check(s) FAILED\n", failures);
         return 1;

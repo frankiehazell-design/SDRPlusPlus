@@ -13,6 +13,7 @@
 #include "util/wmbus.h"
 #include "util/zwave.h"
 #include "util/sondes.h"
+#include "util/dstar.h"
 extern "C" {
 #include "ft8lib/message.h"
 #include "ft8lib/encode.h"
@@ -785,6 +786,54 @@ int main() {
             for (auto& e : ev) { got += "[" + e.summary + " | " + e.detail + "] "; }
             check(ev.size() == 1 && ev[0].detail == "51.47120, -0.45360, 12345 m, 9 satellites, 13:45:30", "iMet: " + got);
         }
+    }
+
+    printf("D-STAR\n");
+    {
+        dstar::Header h;
+        h.flags[0] = 0x40;
+        h.rpt2 = "GB7XX  G";
+        h.rpt1 = "GB7XX  B";
+        h.ur = "CQCQCQ";
+        h.my = "M0ABC";
+        h.suffix = "5100";
+        auto bits = dstar::encodeHeader(h);
+        // the interleaver must be a permutation: a round trip without noise
+        dstar::Header back;
+        check(dstar::decodeHeader(bits.data(), back) && back.my == "M0ABC" && back.ur == "CQCQCQ" && back.rpt1 == "GB7XX  B", "header round trip");
+        std::normal_distribution<double> g(0.0, 1.0);
+        for (int inv = 0; inv < 2; inv++) {
+            std::vector<uint8_t> all;
+            for (int i = 0; i < 64; i++) { all.push_back((uint8_t)((i & 1) ^ 1)); }   // 1010...
+            for (const char* p = "111011001010000"; *p; p++) { all.push_back((uint8_t)(*p - '0')); }
+            all.insert(all.end(), bits.begin(), bits.end());
+            // a few bit errors in the header, which the code corrects
+            for (int k : { 120, 300, 555 }) { all[79 + k] ^= 1; }
+            for (int i = 0; i < 400; i++) { all.push_back((uint8_t)(rng() & 1)); }   // voice frames
+            double rate = 48000.0, ph = 0;
+            std::vector<cf> iq((size_t)(rate * 0.05));
+            Biquad shape;
+            shape.lowpass(2400.0, rate);
+            for (size_t i = 0; i < (size_t)(all.size() * rate / 4800.0); i++) {
+                int b = all[(size_t)(i * 4800.0 / rate)] ^ inv;
+                ph += 2 * PI * (1200.0 * shape.step(b ? 1.0f : -1.0f)) / rate;
+                iq.push_back(cf((float)std::cos(ph), (float)std::sin(ph)));
+            }
+            iq.resize(iq.size() + 4800);
+            for (auto& v : iq) { v += cf((float)(0.25 * g(rng)), (float)(0.25 * g(rng))); }
+            DstarMode m;
+            auto ev = run(m, iq);
+            std::string got;
+            for (auto& e : ev) { got += "[" + e.summary + " | " + e.detail + "] "; }
+            got += m.status();
+            check(ev.size() == 1 && ev[0].summary == "M0ABC/5100 to CQCQCQ" && ev[0].detail == "via GB7XX  B > GB7XX  G",
+                  std::string(inv ? "inverted: " : "") + got);
+        }
+        // Noise alone: no headers
+        DstarMode m;
+        std::vector<cf> iq(48000 * 5);
+        for (auto& v : iq) { v = cf((float)g(rng), (float)g(rng)); }
+        check(run(m, iq).empty(), "noise: nothing");
     }
 
     printf("\n%s\n", failures ? (std::to_string(failures) + " FAILED").c_str() : "All checks passed");

@@ -458,7 +458,8 @@ int main(int argc, char** argv) {
         std::vector<RCase> rcases = { { 868.95e6, 150e3, 0, "utility_decoder:wmbus_ct" }, { 868.42e6, 80e3, 0, "utility_decoder:zwave" },
                                       { 869.85e6, 200e3, 0, "utility_decoder:zwave_r3" }, { 403.0e6, 20e3, 9600, "utility_decoder:m10" },
                                       { 402.5e6, 12e3, 2500, "utility_decoder:dfm" },      { 403.4e6, 15e3, 1200, "utility_decoder:imet" },
-                                      { 404.1e6, 12e3, 4800, "radiosonde_decoder" },       { 433.92e6, 60e3, 0, "ism_decoder" } };
+                                      { 404.1e6, 12e3, 4800, "radiosonde_decoder" },       { 433.92e6, 60e3, 0, "ism_decoder" },
+                                      { 144.95e6, 18e3, 9600, "aprs_decoder" },           { 437.8e6, 15e3, 4800, "aprs_decoder" } };
         for (auto& c : rcases) {
             sigid::Features f;
             f.bandwidthHz = c.bw;

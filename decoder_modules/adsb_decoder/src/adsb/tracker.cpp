@@ -104,6 +104,12 @@ namespace adsb {
             a.hasVerticalRate = true;
             a.verticalRateFpm = m.verticalRateFpm;
         }
+        if (m.selectedAltFt >= 0) { a.selectedAltFt = m.selectedAltFt; }
+        if (m.rollDeg < 999) { a.rollDeg = m.rollDeg; }
+        if (m.tasKt >= 0) { a.tasKt = m.tasKt; }
+        if (m.iasKt >= 0) { a.iasKt = m.iasKt; }
+        if (m.mach >= 0) { a.mach = m.mach; }
+        if (m.magHeadingDeg >= 0) { a.magHeadingDeg = m.magHeadingDeg; }
         if (m.hasPosition) { updatePosition(a, m, now); }
     }
 

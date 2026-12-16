@@ -255,7 +255,10 @@ private:
         if (ImGui::Button(CONCAT("145.825##aprs_iss_", _this->name), ImVec2(bw3, 0))) { tuner::tune(tuner::TUNER_MODE_NORMAL, _this->name, 145.825e6); }
         if (ImGui::IsItemHovered()) { ImGui::SetTooltip("ISS and satellite APRS digipeaters (watch for Doppler)"); }
 
-        ImGui::Text("Packets: %llu", (unsigned long long)_this->demod.frames);
+        ImGui::Text("Packets: %llu (4800/9600 Bd: %llu)", (unsigned long long)_this->demod.frames, (unsigned long long)_this->demod.frames9600);
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("1200 Bd AFSK and 4800/9600 Bd G3RUH packet (as many amateur satellites send telemetry) are all decoded. For 9600 Bd set the bandwidth to 20000 Hz.");
+        }
         {
             std::lock_guard<std::mutex> lck(_this->mtx);
             ImGui::Text("Stations: %d", (int)_this->stations.size());

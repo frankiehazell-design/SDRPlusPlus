@@ -22,6 +22,9 @@ namespace adsb {
         bool hasVerticalRate = false;
         int verticalRateFpm = 0;
         bool onGround = false;
+        // From Comm-B replies (Enhanced Surveillance), when the radar asks for them
+        int selectedAltFt = -1;
+        double rollDeg = 999, tasKt = -1, iasKt = -1, mach = -1, magHeadingDeg = -1;
 
         bool hasPosition = false;
         double lat = 0, lon = 0;

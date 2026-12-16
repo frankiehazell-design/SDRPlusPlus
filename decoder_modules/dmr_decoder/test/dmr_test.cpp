@@ -3,6 +3,7 @@
 #include "dmr/coding.h"
 #include "dmr/fsk4.h"
 #include "dmr/receiver.h"
+#include "dmr/ysf.h"
 #include "dmr/nxdn.h"
 #include <algorithm>
 #include <cmath>
@@ -267,7 +268,7 @@ static void dpmrCall(std::vector<int>& sym, uint32_t called, uint32_t own, int p
 // ---------------- Helpers ----------------
 struct Run {
     std::vector<Event> events;
-    uint64_t dmr = 0, dpmr = 0, nxdn = 0;
+    uint64_t dmr = 0, dpmr = 0, nxdn = 0, ysf = 0;
 };
 
 static Run decode(const std::vector<cf>& iq) {
@@ -280,6 +281,7 @@ static Run decode(const std::vector<cf>& iq) {
     r.dmr = rx.dmrBursts;
     r.dpmr = rx.dpmrFrames;
     r.nxdn = rx.nxdnFrames;
+    r.ysf = rx.ysfFrames;
     return r;
 }
 
@@ -298,6 +300,58 @@ static void printEvents(const Run& r) {
 }
 
 // ---------------- Tests ----------------
+// YSF: sync, FICH, then 360 symbols of data (random here): 480 symbols, 100 ms
+static void ysfFrame(std::vector<int>& sym, const ysf::Fich& f) {
+    for (int d : hexToSymbols("D471C9634D")) { sym.push_back(d); }
+    uint8_t b[4];
+    ysf::fichPack(f, b);
+    for (int d : ysf::fichEncode(b)) { sym.push_back(dibitToSym(d)); }
+    randomSyms(sym, 360);
+}
+
+static void testYsf() {
+    // Golay(24,12): up to 3 errors corrected
+    int bad = 0;
+    for (int t = 0; t < 2000; t++) {
+        uint32_t d = rng() & 0xFFF, c = ysf::golay24Encode(d);
+        int ne = t % 4;
+        for (int k = 0; k < ne; k++) { c ^= 1u << (rng() % 24); }
+        if (ysf::golay24Decode(c) != (int)d) { bad++; }
+    }
+    CHECK(bad == 0, "Golay(24,12): %d of 2000 wrong", bad);
+    // A call: header, 10 voice frames, terminator
+    ysf::Fich f;
+    f.cm = 0;
+    f.dt = 2;
+    f.ft = 6;
+    std::vector<int> sym;
+    randomSyms(sym, 200);
+    f.fi = 0;
+    ysfFrame(sym, f);
+    f.fi = 1;
+    for (int i = 0; i < 10; i++) {
+        f.fn = i % 7;
+        ysfFrame(sym, f);
+    }
+    f.fi = 2;
+    f.fn = 0;
+    ysfFrame(sym, f);
+    randomSyms(sym, 200);
+    std::vector<cf> iq;
+    Mod m(10, 600.0);
+    m.run(sym, iq);
+    addNoise(iq, 14.0);
+    auto r = decode(iq);
+    printEvents(r);
+    const Event* h = find(r, "YSF Header");
+    const Event* t = find(r, "YSF Terminator");
+    CHECK(r.ysf >= 11, "YSF frames: %llu of 12", (unsigned long long)r.ysf);
+    CHECK(h && h->detail.find("V/D mode 2") == 0 && h->detail.find("group (CQ)") != std::string::npos, "YSF header");
+    CHECK(t != nullptr, "YSF terminator");
+    CHECK(r.events.size() <= 4, "YSF: %zu events (not one per frame)", r.events.size());
+    CHECK(r.dmr == 0 && r.nxdn == 0 && r.dpmr == 0, "DMR/NXDN/dPMR seen in YSF");
+}
+
 static void testCoding() {
     // Golay(20,8): published value for data 0x01, and correction of 3 errors in every codeword
     CHECK(golay2087Encode(1) == 0x018EB, "golay(1) = %05X", golay2087Encode(1));
@@ -641,6 +695,8 @@ int main(int argc, char** argv) {
     testNxdn();
     testNxdnCoding();
     testNxdnCalls();
+    printf("YSF\n");
+    testYsf();
     printf("dPMR\n");
     testDpmr();
     printf("noise\n");

@@ -278,6 +278,93 @@ namespace adsb {
         }
     }
 
+    // Bits of the MB field, counted from 1
+    static uint32_t mbBits(const uint8_t* mb, int first, int last) {
+        uint32_t v = 0;
+        for (int i = first; i <= last; i++) { v = v << 1 | ((mb[(i - 1) / 8] >> (7 - (i - 1) % 8)) & 1); }
+        return v;
+    }
+    // A field with a status bit: when the status is 0 the value bits must be 0 too
+    static bool statusOk(const uint8_t* mb, int status, int first, int last) { return mbBits(mb, status, status) || mbBits(mb, first, last) == 0; }
+    static double signedVal(const uint8_t* mb, int sign, int first, int last, double lsb) {
+        double v = mbBits(mb, first, last) * lsb;
+        if (mbBits(mb, sign, sign)) { v -= (1u << (last - first + 1)) * lsb; }
+        return v;
+    }
+
+    void decodeCommB(const uint8_t* mb, Message& m) {
+        bool zero = true;
+        for (int i = 0; i < 7; i++) { zero = zero && mb[i] == 0; }
+        if (zero) { return; }
+
+        // 2,0: aircraft identification
+        if (mbBits(mb, 1, 8) == 0x20) {
+            static const char* cs = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ##### ###############0123456789######";
+            std::string id;
+            bool ok = true;
+            for (int i = 0; i < 8; i++) {
+                char c = cs[mbBits(mb, 9 + 6 * i, 14 + 6 * i)];
+                ok = ok && c != '#';
+                id += c;
+            }
+            while (!id.empty() && id.back() == ' ') { id.pop_back(); }
+            if (ok && !id.empty() && id[0] != ' ') {
+                m.bds = 0x20;
+                m.callsign = id;
+            }
+            return;
+        }
+
+        // 4,0: selected vertical intention
+        bool is40 = statusOk(mb, 1, 2, 13) && statusOk(mb, 14, 15, 26) && statusOk(mb, 27, 28, 39) && mbBits(mb, 40, 47) == 0 &&
+                    statusOk(mb, 48, 49, 51) && mbBits(mb, 52, 53) == 0 && statusOk(mb, 54, 55, 56);
+        int mcp = mbBits(mb, 1, 1) ? (int)mbBits(mb, 2, 13) * 16 : -1;
+        int fms = mbBits(mb, 14, 14) ? (int)mbBits(mb, 15, 26) * 16 : -1;
+        double baro = mbBits(mb, 27, 27) ? mbBits(mb, 28, 39) * 0.1 + 800.0 : -1;
+        is40 = is40 && (mcp >= 0 || fms >= 0) && mcp <= 50000 && fms <= 50000 && (baro < 0 || (baro > 900 && baro < 1100));
+        if (is40) {
+            m.bds = 0x40;
+            m.selectedAltFt = mcp >= 0 ? mcp : fms;
+            return;
+        }
+
+        // 5,0: track and turn
+        bool s50 = statusOk(mb, 1, 2, 11) && statusOk(mb, 12, 13, 23) && statusOk(mb, 24, 25, 34) && statusOk(mb, 35, 36, 45) && statusOk(mb, 46, 47, 56);
+        double roll = signedVal(mb, 2, 3, 11, 45.0 / 256.0);
+        double trk = signedVal(mb, 13, 14, 23, 90.0 / 512.0);
+        if (trk < 0) { trk += 360.0; }
+        double gs = mbBits(mb, 25, 34) * 2.0, tas = mbBits(mb, 47, 56) * 2.0;
+        bool ok50 = s50 && mbBits(mb, 1, 1) && mbBits(mb, 24, 24) && mbBits(mb, 46, 46) && std::abs(roll) <= 50.0 && gs > 50 && gs <= 600 &&
+                    tas > 50 && tas <= 500 && std::abs(gs - tas) < 200;
+
+        // 6,0: heading and speed
+        bool s60 = statusOk(mb, 1, 2, 12) && statusOk(mb, 13, 14, 23) && statusOk(mb, 24, 25, 34) && statusOk(mb, 35, 36, 45) && statusOk(mb, 46, 47, 56);
+        double hdg = signedVal(mb, 2, 3, 12, 90.0 / 512.0);
+        if (hdg < 0) { hdg += 360.0; }
+        double ias = mbBits(mb, 14, 23), mach = mbBits(mb, 25, 34) * 2.048 / 512.0;
+        double vr1 = signedVal(mb, 36, 37, 45, 32.0), vr2 = signedVal(mb, 47, 48, 56, 32.0);
+        bool ok60 = s60 && mbBits(mb, 13, 13) && mbBits(mb, 24, 24) && ias > 50 && ias <= 500 && mach > 0.1 && mach <= 1.0 &&
+                    (!mbBits(mb, 35, 35) || std::abs(vr1) <= 6000) && (!mbBits(mb, 46, 46) || std::abs(vr2) <= 6000);
+        // IAS and Mach must roughly agree: at any height, Mach/IAS lies between about 1/660 (sea level) and 1/190 (45,000 ft)
+        ok60 = ok60 && mach / ias > 1.0 / 700.0 && mach / ias < 1.0 / 180.0;
+
+        if (ok50 == ok60) { return; }
+        if (ok50) {
+            m.bds = 0x50;
+            m.rollDeg = roll;
+            m.tasKt = tas;
+            m.hasVelocity = true;
+            m.groundSpeedKt = gs;
+            m.trackDeg = trk;
+        }
+        else {
+            m.bds = 0x60;
+            m.iasKt = ias;
+            m.mach = mach;
+            if (mbBits(mb, 1, 1)) { m.magHeadingDeg = hdg; }
+        }
+    }
+
     Message decode(const uint8_t* msg, uint32_t addressFromParity) {
         Message m;
         m.df = (int)getBits(msg, 1, 5);
@@ -305,6 +392,7 @@ namespace adsb {
                 m.altitudeFt = alt;
             }
             if (m.df == 4 || m.df == 20) { m.onGround = (getBits(msg, 6, 8) == 1); }
+            if (m.df == 20) { decodeCommB(msg + 4, m); }
             break;
         }
         case 5:
@@ -317,6 +405,7 @@ namespace adsb {
                 m.squawk = squawk(id);
             }
             m.onGround = (getBits(msg, 6, 8) == 1);
+            if (m.df == 21) { decodeCommB(msg + 4, m); }
             break;
         }
         default:

@@ -61,12 +61,25 @@ namespace adsb {
 
         bool hasSquawk = false;
         int squawk = 0;
+        // Comm-B reply (DF20/21) contents, when the register could be told from its contents
+        int bds = 0;                 // 0x20, 0x40, 0x50 or 0x60
+        int selectedAltFt = -1;      // BDS 4,0: autopilot (MCP/FCU) selected altitude
+        double rollDeg = 999;        // BDS 5,0
+        double tasKt = -1;           // BDS 5,0: true airspeed
+        double iasKt = -1;           // BDS 6,0: indicated airspeed
+        double mach = -1;            // BDS 6,0
+        double magHeadingDeg = -1;   // BDS 6,0
         int emergency = 0;           // from aircraft status messages: 0 none, 1 general, 2 medical, 3 fuel, 4 comms, 5 unlawful interference, 6 downed
     };
 
     // Decode a frame whose CRC has already been checked. For DF0/4/5/16/20/21 pass the
     // address recovered from the parity (residue); for DF11/17/18 it is read from the message.
     Message decode(const uint8_t* msg, uint32_t addressFromParity);
+
+    // Comm-B: MB field (56 bits, 7 bytes) of a DF20/21 reply. Registers are not labelled, so each is tried with
+    // the usual plausibility checks (status bits, reserved bits, ranges); an MB field that fits none, or both
+    // 5,0 and 6,0, is left alone. Fills m.bds and the fields that register carries.
+    void decodeCommB(const uint8_t* mb, Message& m);
 
     const char* countryForIcao(uint32_t icao);
     const char* emergencyName(int e);

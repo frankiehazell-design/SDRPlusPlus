@@ -107,6 +107,15 @@ namespace sigid {
             if (near(rs, 1600) && bw < 20000.0) { return make("FLEX pager", "4FSK " + base, 0.55f, "pager_decoder"); }
             return make("4FSK digital", "4FSK " + base, 0.4f);
         }
+        // G3RUH packet: 9600 Bd in the amateur 2 m / 70 cm bands; amateur satellites also use 4800 Bd for AX.25 telemetry
+        if (f.fskLevels != 4) {
+            bool satSub = inMHz(fHz, 145.8, 146.0) || inMHz(fHz, 435.0, 438.0);
+            bool ham = inMHz(fHz, 144.0, 146.0) || inMHz(fHz, 430.0, 440.0);
+            if (satSub && (near(rs, 9600) || near(rs, 4800) || near(rs, 1200))) {
+                return make("Amateur satellite telemetry (AX.25, likely)", "2FSK " + base + "; watch for Doppler", 0.6f, "aprs_decoder");
+            }
+            if (ham && near(rs, 9600)) { return make("9600 Bd packet (G3RUH)", "2FSK " + base, 0.6f, "aprs_decoder"); }
+        }
         if (near(rs, 9600)) { return make("2FSK / GMSK data", base, 0.5f); }
         if ((near(rs, 45.45) || near(rs, 50) || near(rs, 75)) && bw < 2000.0) {
             return make("RTTY", "2FSK " + base, hf(fHz) ? 0.7f : 0.5f, "text_decoder");
@@ -190,12 +199,12 @@ namespace sigid {
         // A digital voice frame sync word names the system outright
         if (!f.syncProtocol.empty()) {
             const std::string& p = f.syncProtocol;
-            bool decodable = p == "DMR" || p.rfind("NXDN", 0) == 0 || p == "dPMR";
+            bool decodable = p == "DMR" || p.rfind("NXDN", 0) == 0 || p == "dPMR" || p.find("YSF") != std::string::npos;
             char d[96];
             const char* mod = p == "D-STAR" ? "GMSK" : (p == "P25 Phase 1" || p.find("YSF") != std::string::npos) ? "C4FM" : "4FSK";
             snprintf(d, sizeof(d), "%s, %d frame sync%s, %s", mod,
                      f.syncHits, f.syncHits == 1 ? "" : "s", bwS.c_str());
-            return make(p, d, 0.9f, decodable ? "dmr_decoder" : "");
+            return make(p, d, 0.9f, decodable ? "dmr_decoder" : p == "D-STAR" ? "utility_decoder:dstar" : "");
         }
 
         // 406.0-406.1 MHz is reserved for distress beacons: 160 ms of carrier, then 400 bit/s phase modulation
@@ -398,6 +407,7 @@ namespace sigid {
         if (has("VDL") || has("PSK31")) { return {}; }   // D8PSK / BPSK: not among the model's families
         if (has("RTTY")) { return { FAM_FSK2 }; }
         if (has("iMet")) { return { FAM_NFM }; }
+        if (has("G3RUH") || has("AX.25")) { return { FAM_FSK2, FAM_GMSK, FAM_NFM }; }
         if (has("M-Bus") || has("Z-Wave")) { return { FAM_FSK2, FAM_GMSK }; }
         if (has("Olivia") || has("MFSK")) { return { FAM_FSK2, FAM_FSK4, FAM_GMSK }; }
         if (has("SSTV")) { return { FAM_SSB }; }

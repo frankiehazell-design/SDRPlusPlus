@@ -8,7 +8,7 @@
 #include <vector>
 
 namespace dmr {
-    enum class Proto { DMR, DPMR, NXDN48, NXDN96 };
+    enum class Proto { DMR, DPMR, NXDN48, NXDN96, YSF };
     const char* protoName(Proto p);
 
     // Something worth showing: call start/end, a control message, a data header...
@@ -43,7 +43,7 @@ namespace dmr {
 
         std::function<void(const Event&)> onEvent;
 
-        std::atomic<uint64_t> dmrBursts { 0 }, dpmrFrames { 0 }, nxdnFrames { 0 };
+        std::atomic<uint64_t> dmrBursts { 0 }, dpmrFrames { 0 }, nxdnFrames { 0 }, ysfFrames { 0 };
         std::atomic<int> lastColourCode { -1 };
         std::atomic<int> lastProto { -1 };
 
@@ -64,6 +64,7 @@ namespace dmr {
         void onDmrVoiceFollow(const SyncHit& h, int slot, int n);
         void onNarrow(const SyncHit& h);
         void onNxdn96(const SyncHit& h);
+        void onYsf(const SyncHit& h);
         void handleNxdn(const SyncFinder& f, const SyncHit& h, Proto p);
         void nxdnTraffic(const uint8_t* bits, int fc, const SyncHit& h, Proto p);
         void emit(Event e);
@@ -72,13 +73,16 @@ namespace dmr {
         double timeOf(int64_t sample) const { return sample / SAMPLE_RATE; }
 
         Discriminator wide, narrow;
-        SyncFinder dmrSync, narrowSync, nxdn96Sync;
+        SyncFinder dmrSync, narrowSync, nxdn96Sync, ysfSync;
         struct Follow { SyncHit hit; int slot; int n; };
         std::vector<Follow> follows;
         int lastTc = -1;
         int64_t lastBsBurst = -1000000;
         int64_t lastVoiceSync[3] = { -1000000, -1000000, -1000000 };
         int lastLich = -1;
+        // YSF: report a change of what the frames say, not every frame
+        int lastFich = -1;
+        int64_t lastYsf = -1000000;
 
         // NXDN needs two good frames in a row before it is believed
         int64_t lastNxdn = -1000000;

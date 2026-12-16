@@ -431,6 +431,12 @@ private:
             if (a.groundSpeedKt >= 0) { ImGui::Text("%.0f kt, track %.0f", a.groundSpeedKt, a.trackDeg); }
             if (a.hasVerticalRate) { ImGui::Text("%+d ft/min", a.verticalRateFpm); }
             if (a.squawk >= 0) { ImGui::Text("Squawk %04d", a.squawk); }
+            // Enhanced Surveillance (Comm-B), when a radar has asked for it
+            if (a.selectedAltFt >= 0) { ImGui::Text("Selected altitude %d ft", a.selectedAltFt); }
+            if (a.iasKt >= 0) { ImGui::Text("IAS %.0f kt, Mach %.3f", a.iasKt, a.mach); }
+            if (a.tasKt >= 0) { ImGui::Text("TAS %.0f kt", a.tasKt); }
+            if (a.magHeadingDeg >= 0) { ImGui::Text("Magnetic heading %.0f", a.magHeadingDeg); }
+            if (a.rollDeg < 999) { ImGui::Text("Roll %+.1f", a.rollDeg); }
             ImGui::EndTooltip();
         }
 

@@ -27,14 +27,71 @@ namespace aprs {
         if (bitPhase < 0) { bitPhase += 1.0; }
     }
 
+    G3ruhSlicer::G3ruhSlicer(double baud) : baud(baud) {
+        // Butterworth low-pass at 0.625 x the bit rate (6 kHz at 9600), bilinear transform
+        double w = std::tan(PI * 0.625 * baud / SAMPLE_RATE), q = std::sqrt(0.5), n = 1.0 / (1.0 + w / q + w * w);
+        b0 = w * w * n;
+        b1 = 2 * b0;
+        b2 = b0;
+        a1 = 2 * (w * w - 1) * n;
+        a2 = (1 - w / q + w * w) * n;
+        reset();
+    }
+
+    void G3ruhSlicer::reset() {
+        z1 = z2 = dc = last = bitPhase = 0;
+        sr = 0;
+        hdlc.reset();
+    }
+
+    std::vector<int> G3ruhSlicer::scramble(const std::vector<int>& in) {
+        std::vector<int> out;
+        uint32_t r = 0;
+        for (int b : in) {
+            int o = b ^ (int)((r >> 11) & 1) ^ (int)((r >> 16) & 1);
+            r = (r << 1) | (uint32_t)o;
+            out.push_back(o);
+        }
+        return out;
+    }
+
+    void G3ruhSlicer::push(float x) {
+        double y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        dc += (y - dc) * 0.0005;
+        double v = y - dc;
+        // Bit clock from zero crossings; at 5 samples a bit, place the crossing between samples
+        if ((v > 0) != (last > 0)) {
+            double frac = last / (last - v);                       // where between the two samples it crossed
+            double ph = bitPhase - (1.0 - frac) * baud / SAMPLE_RATE;
+            if (ph < 0) { ph += 1.0; }
+            double err = ph < 0.5 ? ph : ph - 1.0;
+            bitPhase -= 0.3 * err;
+            if (bitPhase < 0) { bitPhase += 1.0; }
+        }
+        last = v;
+        double before = bitPhase;
+        bitPhase += baud / SAMPLE_RATE;
+        if (bitPhase >= 1.0) { bitPhase -= 1.0; }
+        if (before < 0.5 && (bitPhase >= 0.5 || bitPhase < before)) {
+            int in = v > 0 ? 1 : 0;
+            int out = in ^ (int)((sr >> 11) & 1) ^ (int)((sr >> 16) & 1);
+            sr = (sr << 1) | (uint32_t)in;
+            hdlc.push(out);
+        }
+    }
+
     Demodulator::Demodulator() {
         markStep = std::polar(1.0, -2 * PI * MARK_HZ / SAMPLE_RATE);
         spaceStep = std::polar(1.0, -2 * PI * SPACE_HZ / SAMPLE_RATE);
         // Different mark/space balances: flat audio, and audio with pre-emphasis (space louder) or de-emphasis
         for (float g : { 1.0f, 0.35f, 2.8f }) { slicers.emplace_back(g); }
         for (auto& s : slicers) {
-            s.hdlc.onFrame = [this](const std::vector<uint8_t>& b) { frameFound(b); };
+            s.hdlc.onFrame = [this](const std::vector<uint8_t>& b) { frameFound(b, false); };
         }
+        g3ruh.hdlc.onFrame = [this](const std::vector<uint8_t>& b) { frameFound(b, true); };
+        g3ruh4800.hdlc.onFrame = [this](const std::vector<uint8_t>& b) { frameFound(b, true); };
         reset();
     }
 
@@ -50,9 +107,11 @@ namespace aprs {
         n = 0;
         recent.clear();
         for (auto& s : slicers) { s.reset(); }
+        g3ruh.reset();
+        g3ruh4800.reset();
     }
 
-    void Demodulator::frameFound(const std::vector<uint8_t>& bytes) {
+    void Demodulator::frameFound(const std::vector<uint8_t>& bytes, bool fast) {
         uint16_t crc = (uint16_t)(bytes[bytes.size() - 2] | (bytes[bytes.size() - 1] << 8));
         for (auto it = recent.begin(); it != recent.end();) {
             if (n - it->at > 48000) { it = recent.erase(it); }
@@ -61,6 +120,7 @@ namespace aprs {
         }
         recent.push_back({ crc, n });
         frames++;
+        if (fast) { frames9600++; }
         levelDb = 10.0f * std::log10(powerAvg + 1e-12f);
         if (onFrame) { onFrame(std::vector<uint8_t>(bytes.begin(), bytes.end() - 2)); }
     }
@@ -89,6 +149,8 @@ namespace aprs {
             }
             float mp = (float)std::norm(markSum), sp = (float)std::norm(spaceSum);
             for (auto& sl : slicers) { sl.push(mp, sp); }
+            g3ruh.push(x);
+            g3ruh4800.push(x);
         }
     }
 

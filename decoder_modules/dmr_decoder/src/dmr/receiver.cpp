@@ -1,5 +1,6 @@
 #include "receiver.h"
 #include "nxdn.h"
+#include "ysf.h"
 #include "coding.h"
 #include <cmath>
 #include <cstdio>
@@ -9,7 +10,7 @@ namespace dmr {
     // Sync pattern ids
     enum {
         BS_VOICE, BS_DATA, MS_VOICE, MS_DATA, DMO1_VOICE, DMO1_DATA, DMO2_VOICE, DMO2_DATA,
-        NXDN_FSW = 10, DPMR_FS1, DPMR_FS2,
+        NXDN_FSW = 10, DPMR_FS1, DPMR_FS2, YSF_FS,
     };
     static const int VOICE_SPS = 10, NARROW_SPS = 20;
     static const int64_t BURST_GAP = 2880;   // 60 ms between bursts of one slot
@@ -20,6 +21,7 @@ namespace dmr {
         case Proto::DPMR: return "dPMR";
         case Proto::NXDN48: return "NXDN48";
         case Proto::NXDN96: return "NXDN96";
+        case Proto::YSF: return "YSF";
         }
         return "";
     }
@@ -70,7 +72,7 @@ namespace dmr {
     }
 
     Receiver::Receiver()
-        : wide(6500.0, VOICE_SPS), narrow(3500.0, NARROW_SPS), dmrSync(VOICE_SPS, 66, 80), narrowSync(NARROW_SPS, 0, 240), nxdn96Sync(VOICE_SPS, 0, 200) {
+        : wide(6500.0, VOICE_SPS), narrow(3500.0, NARROW_SPS), dmrSync(VOICE_SPS, 66, 80), narrowSync(NARROW_SPS, 0, 240), nxdn96Sync(VOICE_SPS, 0, 200), ysfSync(VOICE_SPS, 0, 130) {
         const char* syncs[8] = { "755FD7DF75F7", "DFF57D75DF5D", "7F7D5DD57DFD", "D5D7F77FD757",
                                  "5D577F7757FF", "F7FDD5DDFD55", "7DFFD5F55D5F", "D7557F5FF7F5" };
         for (int i = 0; i < 8; i++) { dmrSync.addPattern(i, hexToSymbols(syncs[i]), 0.82f); }
@@ -81,6 +83,8 @@ namespace dmr {
         dmrSync.onHit = [this](const SyncHit& h) { onDmr(h); };
         narrowSync.onHit = [this](const SyncHit& h) { onNarrow(h); };
         nxdn96Sync.onHit = [this](const SyncHit& h) { onNxdn96(h); };
+        ysfSync.addPattern(YSF_FS, hexToSymbols("D471C9634D"), 0.9f);
+        ysfSync.onHit = [this](const SyncHit& h) { onYsf(h); };
     }
 
     void Receiver::reset() {
@@ -100,6 +104,7 @@ namespace dmr {
             float w = wide.push(in[i]);
             dmrSync.push(w);
             nxdn96Sync.push(w);
+            ysfSync.push(w);
             narrowSync.push(narrow.push(in[i]));
 
             // Voice bursts B..F of a superframe have no sync: read them at their expected times
@@ -456,6 +461,30 @@ namespace dmr {
     }
 
     void Receiver::onNxdn96(const SyncHit& h) { handleNxdn(nxdn96Sync, h, Proto::NXDN96); }
+
+    // ---- YSF ----
+    void Receiver::onYsf(const SyncHit& h) {
+        int d[100];
+        for (int i = 0; i < 100; i++) { d[i] = ysfSync.dibit(h, 20 + i); }
+        ysf::Fich f;
+        if (!ysf::fichDecode(d, f)) { return; }
+        ysfFrames++;
+        lastProto = (int)Proto::YSF;
+        int key = f.fi << 16 | f.cm << 12 | f.dt << 8 | f.sql << 7 | f.sq;
+        bool fresh = h.t0 - lastYsf > (int64_t)(SAMPLE_RATE * 1.0);
+        lastYsf = h.t0;
+        if (key == lastFich && !fresh && f.fi == 1) { return; }
+        lastFich = key;
+        Event e;
+        e.proto = Proto::YSF;
+        e.time = timeOf(h.t0);
+        e.kind = std::string("YSF ") + ysf::frameName(f.fi);
+        char b[160];
+        snprintf(b, sizeof(b), "%s, call %s%s, frame %d of %d", ysf::dataTypeName(f.dt), ysf::callModeName(f.cm),
+                 f.sql ? (", squelch code " + std::to_string(f.sq)).c_str() : "", f.fn, f.ft + 1);
+        e.detail = b;
+        emit(e);
+    }
 
     // Traffic channel: SACCH (call metadata in every frame) and FACCH1 (call set-up/release, stolen from voice)
     void Receiver::nxdnTraffic(const uint8_t* bits, int fc, const SyncHit& h, Proto p) {
