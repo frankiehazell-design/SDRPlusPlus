@@ -25,9 +25,6 @@ namespace thememenu {
         themeId = std::distance(themeNames.begin(), it);
         applyTheme();
 
-        // Apply scaling
-        ImGui::GetStyle().ScaleAllSizes(style::uiScale);
-
         themeNamesTxt = "";
         for (auto name : themeNames) {
             themeNamesTxt += name;
@@ -35,14 +32,13 @@ namespace thememenu {
         }
     }
 
-     void applyTheme() {
-         gui::themeManager.applyTheme(themeNames[themeId]);
-     }
+    void applyTheme() {
+        gui::themeManager.applyTheme(themeNames[themeId]);
+    }
 
     void draw(void* ctx) {
-        float menuWidth = ImGui::GetContentRegionAvail().x;
         ImGui::LeftLabel("Theme");
-        ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
+        ImGui::FillWidth();
         if (ImGui::Combo("##theme_select_combo", &themeId, themeNamesTxt.c_str())) {
             applyTheme();
             core::configManager.acquire();

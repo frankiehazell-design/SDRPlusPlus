@@ -420,6 +420,7 @@ namespace sigid {
         };
         double total = band(300, 3000);
         if (total <= 0) { return; }
+        f.voiceBandShare = (float)(total / std::max(1e-30, band(100, 8000)));
         // The strongest lines (a line: a peak 3 bins wide holding its energy)
         struct Line {
             double hz, share;
@@ -445,6 +446,7 @@ namespace sigid {
             }
             lines.push_back({ wsum / std::max(1e-30, e) * binHz, e / total });
         }
+        if (!lines.empty()) { f.dominantToneShare = (float)lines.front().share; }
         static const double row[4] = { 697, 770, 852, 941 }, col[4] = { 1209, 1336, 1477, 1633 };
         auto nearAny = [](double hz, const double* t, int n, double tol) {
             for (int i = 0; i < n; i++) {
@@ -473,6 +475,26 @@ namespace sigid {
         // 1200 Bd AFSK: nearly all the audio between 1000 and 2000 Hz, with energy at both tones
         double mid = band(1000, 2000), m = band(1100, 1300), s = band(1700, 1900);
         if (mid > 0.75 * total && m > 0.12 * total && s > 0.12 * total) { f.audioContent = "afsk1200"; }
+    }
+
+    // On a weak FM station the measured occupied region can be narrower
+    // than the stereo pilot sidebands. Check the original wideband IQ.
+    bool broadcastPilot(const cf* x, size_t len, double fs, double offsetHz) {
+        if (fs/2 - std::abs(offsetHz) < 75000 || len < fs * 0.08) { return false; }
+        double rate = 0;
+        auto ch = extractChannel(x, len, fs, offsetHz, 125000, rate);
+        if (ch.size() < 2) { return false; }
+        std::vector<float> fm(ch.size()-1);
+        for (size_t i = 1; i < ch.size(); ++i) {
+            fm[i-1] = (float)(std::arg(ch[i] * std::conj(ch[i-1])) * rate / (2 * PI));
+        }
+        const auto spec = realSpectrum(fm);
+        if (spec.empty()) { return false; }
+        const double bin = rate / (2 * spec.size());
+        double peak = 0;
+        if (bin > 20 || lineStrengthDb(spec, bin, 19000, 10, &peak) < 17 || std::abs(peak-19000) > 10) { return false; }
+        // Reject very weak spurious lines on otherwise silent carriers.
+        return spec[(size_t)std::lround(peak/bin)] / spec.size() > 250;
     }
 
     Features extractFeatures(const std::vector<cf>& chAll, double fs, const Detection& det) {

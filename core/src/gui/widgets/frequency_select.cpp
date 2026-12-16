@@ -1,257 +1,114 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <gui/widgets/frequency_select.h>
-#include <config.h>
 #include <gui/style.h>
 #include <gui/gui.h>
 #include <backend.h>
 #include <utils/hrfreq.h>
-
-#ifndef IMGUI_DEFINE_MATH_OPERATORS
-#define IMGUI_DEFINE_MATH_OPERATORS
-#endif
-#include <imgui/imgui_internal.h>
-
-bool isInArea(ImVec2 val, ImVec2 min, ImVec2 max) {
-    return val.x >= min.x && val.x < max.x && val.y >= min.y && val.y < max.y;
-}
-
-FrequencySelect::FrequencySelect() {
-}
+#include <algorithm>
+#include <cmath>
 
 void FrequencySelect::init() {
-    for (int i = 0; i < 12; i++) {
-        digits[i] = 0;
-    }
+    setFrequency(0);
 }
 
-void FrequencySelect::onPosChange() {
-    ImVec2 digitSz = ImGui::CalcTextSize("0");
-    ImVec2 commaSz = ImGui::CalcTextSize(".");
-    int digitHeight = digitSz.y;
-    int digitWidth = digitSz.x;
-    int commaOffset = 0;
-    for (int i = 0; i < 12; i++) {
-        digitTopMins[i] = ImVec2(widgetPos.x + (i * digitWidth) + commaOffset, widgetPos.y);
-        digitBottomMins[i] = ImVec2(widgetPos.x + (i * digitWidth) + commaOffset, widgetPos.y + (digitHeight / 2));
-
-        digitTopMaxs[i] = ImVec2(widgetPos.x + (i * digitWidth) + commaOffset + digitWidth, widgetPos.y + (digitHeight / 2));
-        digitBottomMaxs[i] = ImVec2(widgetPos.x + (i * digitWidth) + commaOffset + digitWidth, widgetPos.y + digitHeight);
-
-        if ((i + 1) % 3 == 0 && i < 11) {
-            commaOffset += commaSz.x;
+void FrequencySelect::draw(float width) {
+    ImFont* font = style::bigFont;
+    const float scale = style::uiScale;
+    const float digit = font->GetCharAdvance('0');
+    const float point = font->GetCharAdvance('.');
+    const float ratio = std::min(1.0f, width / (12 * digit + 3 * point));
+    const float height = font->FontSize * ratio;
+    const ImVec2 start = ImGui::GetCursorScreenPos();
+    const auto left = [&](int i) { return start.x + (i * digit + (i / 3) * point) * ratio; };
+    ImGui::InvisibleButton("##frequency", ImVec2(width, 42 * scale));
+    auto& io = ImGui::GetIO();
+    const bool hovered = ImGui::IsItemHovered() && !gui::mainWindow.lockWaterfallControls;
+    const bool keyboard = hovered && !io.WantTextInput;
+    digitHovered = false;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    if (keyboard) {
+        const bool shortcut = io.ConfigMacOSXBehaviors ? io.KeySuper : io.KeyCtrl;
+        if ((shortcut && ImGui::IsKeyPressed(ImGuiKey_C)) || (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Insert))) {
+            ImGui::SetClipboardText(hrfreq::toString(frequency).c_str());
         }
-    }
-}
-
-void FrequencySelect::incrementDigit(int i) {
-    if (i < 0) {
-        return;
-    }
-    if (digits[i] < 9) {
-        digits[i]++;
-    }
-    else {
-        digits[i] = 0;
-        incrementDigit(i - 1);
-    }
-    frequencyChanged = true;
-}
-
-void FrequencySelect::decrementDigit(int i) {
-    if (i < 0) {
-        return;
-    }
-    if (digits[i] > 0) {
-        digits[i]--;
-    }
-    else {
-        if (i == 0) { return; }
-
-        // Check if there are non zero digits afterwards
-        bool otherNoneZero = false;
-        for (int j = i - 1; j >= 0; j--) {
-            if (digits[j] > 0) {
-                otherNoneZero = true;
-                break;
+        if ((shortcut && ImGui::IsKeyPressed(ImGuiKey_V)) || (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Insert))) {
+            const char* clip = ImGui::GetClipboardText();
+            double hz;
+            if (clip && hrfreq::fromString(clip, hz) && std::abs(hz) <= 999999999999.0) {
+                setFrequency(std::llround(std::abs(hz)));
+                frequencyChanged = true;
             }
         }
-        if (!otherNoneZero) { return; }
-
-        digits[i] = 9;
-        decrementDigit(i - 1);
-    }
-    frequencyChanged = true;
-}
-
-void FrequencySelect::moveCursorToDigit(int i) {
-    double xpos, ypos;
-    backend::getMouseScreenPos(xpos, ypos);
-    double nxpos = (digitTopMaxs[i].x + digitTopMins[i].x) / 2.0;
-    backend::setMouseScreenPos(nxpos, ypos);
-}
-
-void FrequencySelect::draw() {
-    auto window = ImGui::GetCurrentWindow();
-    auto io = ImGui::GetIO();
-    widgetPos = ImGui::GetWindowContentRegionMin();
-    ImVec2 cursorPos = ImGui::GetCursorPos();
-    widgetPos.x += window->Pos.x + cursorPos.x;
-    ImGui::PushFont(style::bigFont);
-    ImVec2 digitSz = ImGui::CalcTextSize("0");
-    ImVec2 commaSz = ImGui::CalcTextSize(".");
-    widgetPos.y = window->Pos.y + cursorPos.y - ((digitSz.y / 2.0f) - ceilf(15 * style::uiScale) - 5);
-
-    if (widgetPos.x != lastWidgetPos.x || widgetPos.y != lastWidgetPos.y) {
-        lastWidgetPos = widgetPos;
-        onPosChange();
     }
 
-    ImU32 disabledColor = ImGui::GetColorU32(ImGuiCol_Text, 0.3f);
-    ImU32 textColor = ImGui::GetColorU32(ImGuiCol_Text);
+    bool leading = true;
+    uint64_t place = 100000000000ULL;
+    const float mid = start.y + 21 * scale;
+    for (int i = 0; i < 12; ++i, place /= 10) {
+        float x = left(i);
+        float right = x + digit * ratio;
+        const bool active = hovered && io.MousePos.x >= x && io.MousePos.x < right;
+        if (active) {
+            digitHovered = true;
+            const bool up = io.MousePos.y < mid;
+            const float edge = mid + (up ? -20 : 20) * scale;
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            draw->AddRectFilled(ImVec2(x, mid - 20 * scale), ImVec2(right, mid + 20 * scale),
+                                ImGui::GetColorU32(ImGuiCol_CheckMark, 0.15f), 3 * scale);
+            draw->AddLine(ImVec2(x, edge), ImVec2(right, edge), ImGui::GetColorU32(ImGuiCol_CheckMark), 2 * scale);
 
-    
-    int digitWidth = digitSz.x;
-    int commaOffset = 0;
-    float textOffset = 11.0f * style::uiScale;
-    bool zeros = true;
-
-    ImGui::ItemSize(ImRect(digitTopMins[0], ImVec2(digitBottomMaxs[11].x + 15, digitBottomMaxs[11].y)));
-
-    for (int i = 0; i < 12; i++) {
-        if (digits[i] != 0) {
-            zeros = false;
-        }
-        sprintf(buf, "%d", digits[i]);
-        window->DrawList->AddText(ImVec2(widgetPos.x + (i * digitWidth) + commaOffset, widgetPos.y),
-                                  zeros ? disabledColor : textColor, buf);
-        if ((i + 1) % 3 == 0 && i < 11) {
-            commaOffset += commaSz.x;
-            window->DrawList->AddText(ImVec2(widgetPos.x + (i * digitWidth) + commaOffset + textOffset, widgetPos.y),
-                                      zeros ? disabledColor : textColor, ".");
-        }
-    }
-
-    if (!gui::mainWindow.lockWaterfallControls) {
-        ImVec2 mousePos = ImGui::GetMousePos();
-        bool leftClick = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-        bool rightClick = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
-        int mw = io.MouseWheel;
-        bool onDigit = false;
-        bool hovered = false;
-
-        for (int i = 0; i < 12; i++) {
-            onDigit = false;
-            if (isInArea(mousePos, digitTopMins[i], digitTopMaxs[i])) {
-                window->DrawList->AddRectFilled(digitTopMins[i], digitTopMaxs[i], IM_COL32(255, 0, 0, 75));
-                if (leftClick) {
-                    incrementDigit(i);
-                }
-                onDigit = true;
+            int steps = (int)io.MouseWheel;
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) { steps += up ? 1 : -1; }
+            if (keyboard && ImGui::IsKeyPressed(ImGuiKey_UpArrow)) { ++steps; }
+            if (keyboard && ImGui::IsKeyPressed(ImGuiKey_DownArrow)) { --steps; }
+            if (steps) {
+                setFrequency((int64_t)frequency + steps * (int64_t)place);
+                frequencyChanged = true;
             }
-            if (isInArea(mousePos, digitBottomMins[i], digitBottomMaxs[i])) {
-                window->DrawList->AddRectFilled(digitBottomMins[i], digitBottomMaxs[i], IM_COL32(0, 0, 255, 75));
-                if (leftClick) {
-                    decrementDigit(i);
-                }
-                onDigit = true;
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+                (keyboard && (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)))) {
+                setFrequency(frequency / (place * 10) * (place * 10));
+                frequencyChanged = true;
             }
-            if (onDigit) {
-                hovered = true;
-                if (rightClick || (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter))) {
-                    for (int j = i; j < 12; j++) {
-                        digits[j] = 0;
-                    }
 
-                    frequencyChanged = true;
-                }
-                if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
-                    incrementDigit(i);
-                }
-                if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
-                    decrementDigit(i);
-                }
-                if ((ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_Backspace)) && i > 0) {
-                    moveCursorToDigit(i - 1);
-                }
-                if (ImGui::IsKeyPressed(ImGuiKey_RightArrow) && i < 11) {
-                    moveCursorToDigit(i + 1);
-                }
-
-                auto chars = io.InputQueueCharacters;
-
-                // For each keyboard characters, type it
-                for (int j = 0; j < chars.Size; j++) {
-                    if (chars[j] >= '0' && chars[j] <= '9') {
-                        digits[i + j] = chars[j] - '0';
-                        if ((i + j) < 11) { moveCursorToDigit(i + j + 1); }
+            if (keyboard && !io.KeyCtrl && !io.KeySuper) {
+                int next = i;
+                for (ImWchar c : io.InputQueueCharacters) {
+                    if (next < 12 && c >= '0' && c <= '9') {
+                        digits[next++] = c - '0';
                         frequencyChanged = true;
                     }
                 }
-
-                if (mw != 0) {
-                    int count = abs(mw);
-                    for (int j = 0; j < count; j++) {
-                        mw > 0 ? incrementDigit(i) : decrementDigit(i);
-                    }
+                if (next != i) {
+                    int64_t value = 0;
+                    for (int d : digits) { value = value * 10 + d; }
+                    setFrequency(value);
                 }
+                if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_Backspace)) { --next; }
+                if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) { ++next; }
+                next = std::clamp(next, 0, 11);
+                if (next != i) { backend::setMouseScreenPos(left(next) + digit * ratio * 0.5f, io.MousePos.y); }
             }
         }
-        digitHovered = hovered;
 
-        if (isInArea(mousePos, digitTopMins[0], digitBottomMaxs[11])) {
-            bool shortcutKey = io.ConfigMacOSXBehaviors ? (io.KeyMods == ImGuiKeyModFlags_Super) : (io.KeyMods == ImGuiKeyModFlags_Ctrl);
-            bool ctrlOnly = (io.KeyMods == ImGuiKeyModFlags_Ctrl);
-            bool shiftOnly = (io.KeyMods == ImGuiKeyModFlags_Shift);
-            bool copy  = ((shortcutKey && ImGui::IsKeyPressed(ImGuiKey_C)) || (ctrlOnly  && ImGui::IsKeyPressed(ImGuiKey_Insert)));
-            bool paste = ((shortcutKey && ImGui::IsKeyPressed(ImGuiKey_V)) || (shiftOnly && ImGui::IsKeyPressed(ImGuiKey_Insert)));
-            if (copy) {
-                // Convert the freqency to a string
-                std::string freqStr = hrfreq::toString(frequency);
-
-                // Write it to the clipboard
-                ImGui::SetClipboardText(freqStr.c_str());
-            }
-            if (paste) {
-                // Attempt to parse the clipboard as a number
-                const char* clip = ImGui::GetClipboardText();
-
-                // If the clipboard is not empty, attempt to parse it
-                if (clip) {
-                    double newFreq;
-                    if (hrfreq::fromString(clip, newFreq)) {
-                        setFrequency(abs(newFreq));
-                        frequencyChanged = true;
-                    }
-                }
-            }
+        leading = leading && !digits[i] && i != 11;
+        const char text[] = { (char)('0' + digits[i]), 0 };
+        const ImVec2 pos(x, mid - height / 2);
+        draw->AddText(font, height, pos, ImGui::GetColorU32(ImGuiCol_Text, leading && !active ? 0.36f : 1.0f), text);
+        if (i % 3 == 2 && i < 11) {
+            draw->AddText(font, height, ImVec2(right, pos.y), ImGui::GetColorU32(ImGuiCol_CheckMark, leading ? 0.45f : 1.0f), ".");
         }
     }
-
-    uint64_t freq = 0;
-    for (int i = 0; i < 12; i++) {
-        freq += digits[i] * pow(10, 11 - i);
-    }
-
-    uint64_t orig = freq;
-    freq = std::clamp<uint64_t>(freq, minFreq, maxFreq);
-    if (freq != orig && limitFreq) {
-        setFrequency(freq);
-    }
-    else {
-        frequency = orig;
-    }
-
-    ImGui::PopFont();
-
-    ImGui::SetCursorPosX(digitBottomMaxs[11].x + (17.0f * style::uiScale));
 }
 
 void FrequencySelect::setFrequency(int64_t freq) {
-    freq = std::max<int64_t>(0, freq);
-    int i = 11;
-    for (uint64_t f = freq; i >= 0; i--) {
-        digits[i] = f % 10;
-        f -= digits[i];
-        f /= 10;
+    frequency = std::clamp<int64_t>(freq, 0, 999999999999LL);
+    if (limitFreq) { frequency = std::clamp(frequency, minFreq, maxFreq); }
+    uint64_t value = frequency;
+    for (int i = 11; i >= 0; --i) {
+        digits[i] = value % 10;
+        value /= 10;
     }
-    frequency = freq;
 }

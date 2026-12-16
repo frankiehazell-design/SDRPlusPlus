@@ -1,38 +1,19 @@
 #pragma once
-#include <imgui.h>
-#include <imgui_internal.h>
 #include <stdint.h>
 
 class FrequencySelect {
 public:
-    FrequencySelect();
     void init();
-    void draw();
+    void draw(float width);
     void setFrequency(int64_t freq);
 
-    uint64_t frequency;
+    uint64_t frequency = 0;
     bool frequencyChanged = false;
     bool digitHovered = false;
-
-    bool limitFreq;
-    uint64_t minFreq;
-    uint64_t maxFreq;
+    bool limitFreq = false;
+    uint64_t minFreq = 0;
+    uint64_t maxFreq = 999999999999ULL;
 
 private:
-    void onPosChange();
-    void onResize();
-    void incrementDigit(int i);
-    void decrementDigit(int i);
-    void moveCursorToDigit(int i);
-
-    ImVec2 widgetPos;
-    ImVec2 lastWidgetPos;
-
-    int digits[12];
-    ImVec2 digitBottomMins[12];
-    ImVec2 digitTopMins[12];
-    ImVec2 digitBottomMaxs[12];
-    ImVec2 digitTopMaxs[12];
-
-    char buf[100];
+    int digits[12] = {};
 };

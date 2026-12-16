@@ -223,7 +223,11 @@ private:
     }
 
     void drawWindow() {
-        ImGui::SetNextWindowSize(ImVec2(1000, 300), ImGuiCond_FirstUseEver);
+        const auto* vp = ImGui::GetMainViewport();
+        const float w = (std::min)(1000.0f, vp->WorkSize.x - 24);
+        const float h = (std::min)(300.0f, vp->WorkSize.y * 0.36f);
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - w - 12, vp->WorkPos.y + vp->WorkSize.y - h - 72), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(w,h), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowBgAlpha(1.0f);
         bool open = true;
         if (ImGui::Begin(CONCAT("406 MHz beacons##", name), &open)) {

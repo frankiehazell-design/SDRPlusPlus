@@ -51,7 +51,15 @@ void SinkManager::Stream::stop() {
 
 void SinkManager::Stream::setVolume(float volume) {
     guiVolume = volume;
-    volumeAjust.setVolume(volume);
+    volumeAjust.setVolume(scanMuted ? 0.0f : volume);
+}
+
+void SinkManager::setScanMuted(const std::string& name, bool mute) {
+    auto found = streams.find(name);
+    if (found == streams.end() || found->second->scanMuted == mute) { return; }
+    auto* stream = found->second;
+    stream->scanMuted = mute;
+    stream->volumeAjust.setVolume(mute ? 0.0f : stream->guiVolume);
 }
 
 float SinkManager::Stream::getVolume() {
@@ -240,66 +248,53 @@ void SinkManager::setStreamSink(std::string name, std::string providerName) {
 }
 
 void SinkManager::showVolumeSlider(std::string name, std::string prefix, float width, float btnHeight, int btnBorder, bool sameLine) {
-    // TODO: Replace map with some hashmap for it to be faster
-    float height = ImGui::GetTextLineHeightWithSpacing() + 2;
-    float sliderHeight = height;
-    if (btnHeight > 0) {
-        height = btnHeight;
+    auto found = streams.find(name);
+    Stream* stream = found != streams.end() ? found->second : nullptr;
+    bool muted = !stream || stream->volumeAjust.getMuted();
+    const float s = style::uiScale;
+    const float top = ImGui::GetCursorPosY();
+    const float iconSize = btnHeight > 0 ? btnHeight : ImGui::GetFrameHeight();
+    const float height = iconSize + 2 * btnBorder;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+
+    ImGui::PushID(prefix.c_str());
+    ImGui::PushID(name.c_str());
+    ImGui::BeginDisabled(!stream);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+    bool changed = ImGui::ImageButton(muted ? icons::MUTED : icons::UNMUTED, ImVec2(iconSize, iconSize),
+                                      ImVec2(0, 0), ImVec2(1, 1), btnBorder, ImVec4(0, 0, 0, 0),
+                                      ImGui::GetStyleColorVec4(muted ? ImGuiCol_TextDisabled : ImGuiCol_Text));
+    if (changed && stream) { stream->volumeAjust.setMuted(!muted); }
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", stream ? (muted ? "Unmute audio" : "Mute audio") : "Choose a channel with audio output");
     }
 
-    float ypos = ImGui::GetCursorPosY();
-    float sliderOffset = 8.0f * style::uiScale;
-
-    if (streams.find(name) == streams.end() || name == "") {
-        float dummy = 0.0f;
-        style::beginDisabled();
-        ImGui::PushID(ImGui::GetID(("sdrpp_unmute_btn_" + name).c_str()));
-        ImGui::ImageButton(icons::MUTED, ImVec2(height, height), ImVec2(0, 0), ImVec2(1, 1), btnBorder, ImVec4(0, 0, 0, 0), ImGui::GetStyleColorVec4(ImGuiCol_Text));
-        ImGui::PopID();
+    float volume = stream ? stream->guiVolume : 0.0f;
+    if (width >= height + gap + 30*s) {
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(width - height - sliderOffset);
-        ImGui::SetCursorPosY(ypos + ((height - sliderHeight) / 2.0f) + btnBorder);
-        ImGui::SliderFloat((prefix + name).c_str(), &dummy, 0.0f, 1.0f, "");
-        style::endDisabled();
-        if (sameLine) { ImGui::SetCursorPosY(ypos); }
-        return;
-    }
-
-    SinkManager::Stream* stream = streams[name];
-
-    if (stream->volumeAjust.getMuted()) {
-        ImGui::PushID(ImGui::GetID(("sdrpp_unmute_btn_" + name).c_str()));
-        if (ImGui::ImageButton(icons::MUTED, ImVec2(height, height), ImVec2(0, 0), ImVec2(1, 1), btnBorder, ImVec4(0, 0, 0, 0), ImGui::GetStyleColorVec4(ImGuiCol_Text))) {
-            stream->volumeAjust.setMuted(false);
-            core::configManager.acquire();
-            saveStreamConfig(name);
-            core::configManager.release(true);
+        ImGui::SetCursorPosY(top + (height - ImGui::GetFrameHeight()) * 0.5f);
+        float labelWidth = width >= 145*s ? ImGui::CalcTextSize("100%").x + gap : 0;
+        if (ImGui::TrackSlider("##volume", &volume, 0, 1, width - height - gap - labelWidth) && stream) {
+            stream->setVolume(volume);
+            changed = true;
         }
-        ImGui::PopID();
-    }
-    else {
-        ImGui::PushID(ImGui::GetID(("sdrpp_mute_btn_" + name).c_str()));
-        if (ImGui::ImageButton(icons::UNMUTED, ImVec2(height, height), ImVec2(0, 0), ImVec2(1, 1), btnBorder, ImVec4(0, 0, 0, 0), ImGui::GetStyleColorVec4(ImGuiCol_Text))) {
-            stream->volumeAjust.setMuted(true);
-            core::configManager.acquire();
-            saveStreamConfig(name);
-            core::configManager.release(true);
+        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Volume  %.0f%%", 100 * volume); }
+        if (labelWidth) {
+            ImGui::SameLine();
+            ImGui::SetCursorPosY(top + (height - ImGui::GetTextLineHeight()) * 0.5f);
+            ImGui::Text("%.0f%%", 100 * volume);
         }
-        ImGui::PopID();
     }
-
-    ImGui::SameLine();
-
-    ImGui::SetNextItemWidth(width - height - sliderOffset);
-    ImGui::SetCursorPosY(ypos + ((height - sliderHeight) / 2.0f) + btnBorder);
-    if (ImGui::SliderFloat((prefix + name).c_str(), &stream->guiVolume, 0.0f, 1.0f, "")) {
-        stream->setVolume(stream->guiVolume);
+    if (changed && stream) {
         core::configManager.acquire();
         saveStreamConfig(name);
         core::configManager.release(true);
     }
-    if (sameLine) { ImGui::SetCursorPosY(ypos); }
-    //ImGui::SetCursorPosY(ypos);
+    ImGui::EndDisabled();
+    ImGui::PopID();
+    ImGui::PopID();
+    if (sameLine) { ImGui::SetCursorPosY(top); }
 }
 
 void SinkManager::loadStreamConfig(std::string name) {

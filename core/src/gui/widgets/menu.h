@@ -4,8 +4,6 @@
 #include <map>
 #include <module.h>
 
-#define MAX_MENU_COUNT 1024
-
 class Menu {
 public:
     Menu();
@@ -23,6 +21,8 @@ public:
 
     void registerEntry(std::string name, void (*drawHandler)(void* ctx), void* ctx = NULL, ModuleManager::Instance* inst = NULL);
     void removeEntry(std::string name);
+    bool hasEntry(const std::string& name) const { return items.find(name) != items.end(); }
+    void focusPanel(const std::string& name);
     bool draw(bool updateStates);
 
     std::vector<MenuOption_t> order;
@@ -30,20 +30,12 @@ public:
     bool locked = false;
 
 private:
-    bool isInOrderList(std::string name);
-
-    
-    bool menuClicked = false;
-    std::string clickedMenuName = "";
-    std::string draggedMenuName = "";
-    int insertBefore = -1;
-    std::string insertBeforeName = "";
-
-    int draggedId = 0;
-    MenuOption_t draggedOpt;
+    enum Section { Radio, Tools, Settings };
+    static Section sectionFor(const std::string& name);
+    bool drawNavigation();
 
     std::map<std::string, MenuItem_t> items;
-
-    float headerTops[MAX_MENU_COUNT];
-    int optionIDs[MAX_MENU_COUNT];
+    Section section = Radio;
+    char search[128] = {};
+    std::string requestedPanel;
 };

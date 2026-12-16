@@ -47,6 +47,8 @@ namespace sigid {
         bool acarsTones = false;      // AM audio with MSK lines at 2400 and 4800 Hz
         bool stereoPilot = false;     // 19 kHz pilot in the FM discriminator
         float fmDeviationHz = 0.0f;   // RMS instantaneous frequency
+        float voiceBandShare = 0.0f; // FM audio power at 300-3000 Hz relative to 100-8000 Hz
+        float dominantToneShare = 0.0f;
         // Extra statistics used by the learned classifier
         float envKurtosis = 0.0f;     // E[p^2]/E[p]^2 of the instantaneous power: 1 constant, 2 Gaussian, higher for bursts/OOK
         float freqKurtosis = 0.0f;    // E[f^4]/E[f^2]^2 of the instantaneous frequency: ~1 for 2FSK, ~3 for speech/noise
@@ -73,6 +75,7 @@ namespace sigid {
     };
 
     Features extractFeatures(const std::vector<cf>& ch, double fs, const Detection& det);
+    bool broadcastPilot(const cf* x, size_t len, double fs, double offsetHz);
 
     // ---- Classification -----------------------------------------------------
 

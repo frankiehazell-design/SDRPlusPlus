@@ -6,7 +6,6 @@
 #include <gui/style.h>
 #include <signal_path/signal_path.h>
 #include <utils/optionlist.h>
-#include <gui/dialogs/dialog_box.h>
 
 namespace sourcemenu {
     int sourceId = 0;
@@ -28,12 +27,8 @@ namespace sourcemenu {
     OptionList<std::string, double> offsets;
     std::map<std::string, double> namedOffsets;
 
-    bool showAddOffsetDialog = false;
     char newOffsetName[1024];
     double newOffset = 0.0;
-
-    bool showDelOffsetDialog = false;
-    std::string delOffsetName = "";
 
     // Offset IDs
     enum {
@@ -223,8 +218,9 @@ namespace sourcemenu {
         // Acquire the config file
         core::configManager.acquire();
 
-        // Define a new offset
+        // Clear a deleted selection so it will not reappear if its name is reused.
         core::configManager.conf["offsets"].erase(name);
+        if (name == selectedOffset) { core::configManager.conf["selectedOffset"] = "None"; }
 
         // Acquire the config file
         core::configManager.release(true);
@@ -236,135 +232,88 @@ namespace sourcemenu {
         selectOffsetByName(selectedOffset);
     }
 
-    bool addOffsetDialog() {
-        bool open = true;
-        gui::mainWindow.lockWaterfallControls = true;
+    static void drawOffsetPresets() {
+        const float width = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+        if (ImGui::Button("Add preset", ImVec2(width, 0))) {
+            newOffsetName[0] = '\0';
+            newOffset = effectiveOffset;
+            ImGui::OpenPopup("Add offset preset");
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(offsetId < OFFSET_ID_CUSTOM_BASE);
+        if (ImGui::Button("Delete preset", ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
+            ImGui::OpenPopup("Delete offset preset");
+        }
+        ImGui::EndDisabled();
 
-        float menuWidth = ImGui::GetContentRegionAvail().x;
+        if (ImGui::BeginPopup("Add offset preset")) {
+            gui::mainWindow.lockWaterfallControls = true;
+            ImGui::TextUnformatted("New offset preset");
+            ImGui::TextDisabled("Name");
+            if (ImGui::IsWindowAppearing()) { ImGui::SetKeyboardFocusHere(); }
+            ImGui::SetNextItemWidth(240.0f * style::uiScale);
+            ImGui::InputTextWithHint("##presetName", "Preset name", newOffsetName, sizeof(newOffsetName));
+            ImGui::TextDisabled("Frequency offset (Hz)");
+            ImGui::SetNextItemWidth(240.0f * style::uiScale);
+            ImGui::InputDouble("##presetValue", &newOffset, 0.0, 0.0, "%.6f");
 
-        const char* id = "Add offset##sdrpp_add_offset_dialog_";
-        ImGui::OpenPopup(id);
-
-        if (ImGui::BeginPopup(id, ImGuiWindowFlags_NoResize)) {
-            ImGui::LeftLabel("Name");
-            ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-            ImGui::InputText("##sdrpp_add_offset_name", newOffsetName, 1023);
-
-            ImGui::LeftLabel("Offset");
-            ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-            ImGui::InputDouble("##sdrpp_add_offset_offset", &newOffset);
-
-            bool nameExists = offsets.nameExists(newOffsetName);
-            bool reservedName = !strcmp(newOffsetName, "None") || !strcmp(newOffsetName, "Manual");
-            bool denyApply = !newOffsetName[0] || nameExists || reservedName;
-
-            if (nameExists) {
-                ImGui::TextColored(ImVec4(1.0f, 0.0f, 0.0f, 1.0f), "An offset with the given name already exists.");
-            }
-            else if (reservedName) {
-                ImGui::TextColored(ImVec4(1.0f, 0.0f, 0.0f, 1.0f), "The given name is reserved.");
-            }
-
-            if (denyApply) { style::beginDisabled(); }
-            if (ImGui::Button("Apply")) {
+            const bool duplicate = offsets.nameExists(newOffsetName);
+            if (duplicate) { ImGui::TextUnformatted("This name is already in use."); }
+            ImGui::BeginDisabled(duplicate || !newOffsetName[0]);
+            if (ImGui::Button("Save preset")) {
                 addOffset(newOffsetName, newOffset);
-                open = false;
+                ImGui::CloseCurrentPopup();
             }
-            if (denyApply) { style::endDisabled(); }
+            ImGui::EndDisabled();
             ImGui::SameLine();
-            if (ImGui::Button("Cancel")) {
-                open = false;
-            }
+            if (ImGui::Button("Cancel")) { ImGui::CloseCurrentPopup(); }
             ImGui::EndPopup();
         }
-        return open;
+
+        if (ImGui::BeginPopup("Delete offset preset")) {
+            gui::mainWindow.lockWaterfallControls = true;
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 260.0f * style::uiScale);
+            ImGui::Text("Delete the preset \"%s\" and turn off the offset?", selectedOffset.c_str());
+            ImGui::PopTextWrapPos();
+            if (ImGui::Button("Delete")) {
+                delOffset(selectedOffset);
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) { ImGui::CloseCurrentPopup(); }
+            ImGui::EndPopup();
+        }
     }
 
-    void draw(void* ctx) {
-        float itemWidth = ImGui::GetContentRegionAvail().x;
-        float lineHeight = ImGui::GetTextLineHeightWithSpacing();
-        float spacing = lineHeight - ImGui::GetTextLineHeight();
-        bool running = gui::mainWindow.sdrIsRunning();
+    static void drawInputSettings(bool running) {
+        const bool adjusted = iqCorrection || invertIQ || decimations.value(decimId) != 1 || effectiveOffset != 0.0;
+        const char* title = adjusted ? "Input adjustments (active)###inputSettings" : "Input adjustments###inputSettings";
+        const bool open = ImGui::TreeNodeEx(title, ImGuiTreeNodeFlags_SpanAvailWidth |
+                                           ImGuiTreeNodeFlags_FramePadding | ImGuiTreeNodeFlags_NoTreePushOnOpen);
+        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("IQ correction, inversion, decimation and frequency offsets"); }
+        if (!open) { return; }
 
-        if (running) { style::beginDisabled(); }
-
-        ImGui::SetNextItemWidth(itemWidth);
-        if (ImGui::Combo("##source", &sourceId, sources.txt)) {
-            std::string newSource = sources.value(sourceId);
-            selectSource(newSource);
-            core::configManager.acquire();
-            core::configManager.conf["source"] = newSource;
-            core::configManager.release(true);
-        }
-
-        if (running) { style::endDisabled(); }
-
-        sigpath::sourceManager.showSelectedMenu();
-
-        if (ImGui::Checkbox("IQ Correction##_sdrpp_iq_corr", &iqCorrection)) {
+        const float width = ImGui::GetContentRegionAvail().x;
+        if (ImGui::Checkbox("IQ correction##_sdrpp_iq_corr", &iqCorrection)) {
             sigpath::iqFrontEnd.setDCBlocking(iqCorrection);
             core::configManager.acquire();
             core::configManager.conf["iqCorrection"] = iqCorrection;
             core::configManager.release(true);
         }
-
+        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Reduce the DC spike at the center of the spectrum."); }
+        if (width >= ImGui::GetItemRectSize().x + ImGui::GetStyle().ItemSpacing.x + ImGui::GetFrameHeight() +
+                     ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize("Invert IQ").x) {
+            ImGui::SameLine();
+        }
         if (ImGui::Checkbox("Invert IQ##_sdrpp_inv_iq", &invertIQ)) {
             sigpath::iqFrontEnd.setInvertIQ(invertIQ);
             core::configManager.acquire();
             core::configManager.conf["invertIQ"] = invertIQ;
             core::configManager.release(true);
         }
+        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Flip the spectrum if your source reverses the frequency axis."); }
 
-        ImGui::LeftLabel("Offset mode");
-        ImGui::SetNextItemWidth(itemWidth - ImGui::GetCursorPosX() - 2.0f*(lineHeight + 1.5f*spacing));
-        if (ImGui::Combo("##_sdrpp_offset", &offsetId, offsets.txt)) {
-            selectOffsetById(offsetId);
-            core::configManager.acquire();
-            core::configManager.conf["selectedOffset"] = offsets.key(offsetId);
-            core::configManager.release(true);
-        }
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() - spacing);
-        if (offsetId < OFFSET_ID_CUSTOM_BASE) { ImGui::BeginDisabled(); }
-        if (ImGui::Button("-##_sdrpp_offset_del_", ImVec2(lineHeight + 0.5f*spacing, 0))) {
-            delOffsetName = selectedOffset;
-            showDelOffsetDialog = true;
-        }
-        if (offsetId < OFFSET_ID_CUSTOM_BASE) { ImGui::EndDisabled(); }
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() - spacing);
-        if (ImGui::Button("+##_sdrpp_offset_add_", ImVec2(lineHeight + 0.5f*spacing, 0))) {
-            strcpy(newOffsetName, "New Offset");
-            showAddOffsetDialog = true;
-        }
-
-        // Offset delete confirmation
-        if (ImGui::GenericDialog("sdrpp_del_offset_confirm", showDelOffsetDialog, GENERIC_DIALOG_BUTTONS_YES_NO, []() {
-            ImGui::Text("Deleting offset named \"%s\". Are you sure?", delOffsetName.c_str());
-        }) == GENERIC_DIALOG_BUTTON_YES) {
-            delOffset(delOffsetName);
-        }
-
-        // Offset add diaglog
-        if (showAddOffsetDialog) { showAddOffsetDialog = addOffsetDialog(); }
-
-        ImGui::LeftLabel("Offset");
-        ImGui::FillWidth();
-        if (offsetId == OFFSET_ID_MANUAL) {
-            if (ImGui::InputDouble("##freq_offset", &manualOffset, 1.0, 100.0)) {
-                updateOffset();
-                core::configManager.acquire();
-                core::configManager.conf["manualOffset"] = manualOffset;
-                core::configManager.release(true);
-            }
-        }
-        else {
-            style::beginDisabled();
-            ImGui::InputDouble("##freq_offset", &effectiveOffset, 1.0, 100.0);
-            style::endDisabled();
-        }
-
-        if (running) { style::beginDisabled(); }
+        ImGui::BeginDisabled(running);
         ImGui::LeftLabel("Decimation");
         ImGui::FillWidth();
         if (ImGui::Combo("##source_decim", &decimId, decimations.txt)) {
@@ -373,6 +322,61 @@ namespace sourcemenu {
             core::configManager.conf["decimation"] = decimations.key(decimId);
             core::configManager.release(true);
         }
-        if (running) { style::endDisabled(); }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("%s", running ? "Stop the receiver to change decimation." :
+                              "Reduce the sample rate and visible bandwidth by this factor.");
+        }
+
+        ImGui::LeftLabel("Offset mode");
+        ImGui::FillWidth();
+        if (ImGui::Combo("##_sdrpp_offset", &offsetId, offsets.txt)) {
+            selectOffsetById(offsetId);
+            core::configManager.acquire();
+            core::configManager.conf["selectedOffset"] = offsets.key(offsetId);
+            core::configManager.release(true);
+        }
+        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Add an offset to the tuned frequency when using a converter."); }
+
+        if (offsetId == OFFSET_ID_MANUAL) {
+            ImGui::LeftLabel("Offset (Hz)");
+            ImGui::FillWidth();
+            if (ImGui::InputDouble("##freq_offset", &manualOffset, 1.0, 100.0)) {
+                updateOffset();
+                core::configManager.acquire();
+                core::configManager.conf["manualOffset"] = manualOffset;
+                core::configManager.release(true);
+            }
+        }
+        else if (offsetId >= OFFSET_ID_CUSTOM_BASE) {
+            ImGui::Text("Offset  %+.12g Hz", effectiveOffset);
+        }
+        drawOffsetPresets();
+    }
+
+    void draw(void* ctx) {
+        if (sources.empty()) {
+            ImGui::TextWrapped("No inputs available. Add a source in Settings > Module Manager.");
+            return;
+        }
+
+        const bool running = gui::mainWindow.sdrIsRunning();
+        ImGui::LeftLabel("Input");
+        ImGui::BeginDisabled(running);
+        ImGui::FillWidth();
+        if (ImGui::Combo("##source", &sourceId, sources.txt)) {
+            selectSource(sources.value(sourceId));
+            core::configManager.acquire();
+            core::configManager.conf["source"] = selectedSource;
+            core::configManager.release(true);
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("%s", running ? "Stop the receiver to switch inputs." :
+                              "Choose a radio, a network connection or an IQ recording.");
+        }
+
+        sigpath::sourceManager.showSelectedMenu();
+        drawInputSettings(running);
     }
 }

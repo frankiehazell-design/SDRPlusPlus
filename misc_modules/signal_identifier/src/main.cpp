@@ -3,6 +3,8 @@
 #include <config.h>
 #include <core.h>
 #include <gui/gui.h>
+#include <gui/receiver_actions.h>
+#include <limits>
 #include <gui/style.h>
 #include <gui/tuner.h>
 #include <signal_path/signal_path.h>
@@ -80,12 +82,14 @@ public:
         gui::waterfall.onInputProcess.bindHandler(&inputHandler);
 
         gui::menu.registerEntry(name, menuHandler, this, this);
+        core::modComManager.registerInterface("signal_identifier", name, query, this);
 
         // SDR++ calls disable() afterwards if this instance is switched off in its config
         enable();
     }
 
     ~SignalIdentifierModule() {
+        core::modComManager.unregisterInterface(name);
         gui::menu.removeEntry(name);
         gui::waterfall.onFFTRedraw.unbindHandler(&fftRedrawHandler);
         gui::waterfall.onWaterfallRedraw.unbindHandler(&wfRedrawHandler);
@@ -97,17 +101,26 @@ public:
 
     void enable() {
         if (enabled) { return; }
+        if (probing) { disable(); }
+        startAnalysis(false);
+    }
+
+    void startAnalysis(bool temporary) {
+        probing = temporary;
+        snapWanted = snapFill = 0;
+        snapReady = false;
+        analyzer.clear();
         sink.init(&iqStream, iqHandler, this);
         sink.start();
         sigpath::iqFrontEnd.bindIQStream(&iqStream);
 
         running = true;
         worker = std::thread(&SignalIdentifierModule::workerLoop, this);
-        enabled = true;
+        enabled = !temporary;
     }
 
     void disable() {
-        if (!enabled) { return; }
+        if (!enabled && !probing) { return; }
         stopScan();
         {
             std::lock_guard<std::mutex> lck(snapMtx);
@@ -120,11 +133,87 @@ public:
         sink.stop();
         autorec.stop();
         enabled = false;
+        probing = false;
     }
 
     bool isEnabled() { return enabled; }
 
 private:
+    // A single query can borrow the analyser without enabling the module's
+    // windows, recorder, scanner or persistent settings.
+    static void query(int command, void* input, void*, void* ctx) {
+        auto& self = *static_cast<SignalIdentifierModule*>(ctx);
+        if (command == receiver::StopScan) { self.stopScan(); return; }
+        if (command == receiver::EndQuery) {
+            self.fastScan = false;
+            if (self.probing) { self.disable(); }
+            return;
+        }
+        if (!input) { return; }
+        if (command == receiver::ReadScan) {
+            if (!self.fastScan.exchange(true)) { self.snapCv.notify_all(); }
+            auto& frame = *static_cast<receiver::ScanFrame*>(input);
+            const auto pass = self.analyzer.passCount();
+            if (pass == frame.pass) { return; }
+            frame.signals.clear();
+            for (const auto& s : self.analyzer.signals()) {
+                const bool pilot = s.cls.decoder == "radio:WFM" && s.feat.stereoPilot &&
+                    s.freqHz >= 87.5e6 && s.freqHz <= 108e6;
+                if (!s.activeNow || s.lastSeen != pass || s.cls.confidence < 0.60f || !s.cls.unsure.empty() ||
+                    s.snrDb < (pilot ? 4 : 8) || s.cls.decoder.empty()) { continue; }
+                // A stored vote for speech must still be supported by the current capture.
+                if (s.cls.decoder == "radio:NFM" && s.feat.voiceBandShare < 0.50f) { continue; }
+                receiver::Signal hit;
+                hit.fmPilot = pilot;
+                hit.hz = std::round(s.freqHz);
+                hit.width = s.bandwidthHz;
+                hit.level = std::numeric_limits<float>::quiet_NaN();
+                hit.snr = s.snrDb;
+                hit.confidence = s.cls.confidence;
+                hit.label = s.cls.label;
+                hit.decoder = s.cls.decoder;
+                hit.details = s.cls.details;
+                frame.signals.push_back(std::move(hit));
+            }
+            frame.pass = pass;
+            return;
+        }
+        auto& target = *static_cast<receiver::Signal*>(input);
+        if (command == receiver::BeginQuery) {
+            if (!self.enabled && !self.probing && gui::mainWindow.isPlaying()) { self.startAnalysis(true); }
+            return;
+        }
+        if (command == receiver::Decode) {
+            sigid::TrackedSignal s;
+            s.freqHz = target.hz;
+            s.bandwidthHz = target.width;
+            s.cls.label = target.label;
+            s.cls.decoder = target.decoder;
+            if (!canDecode(s)) { return; }
+            openDecoderNow(s);
+            const auto panel = findInstance(target.decoder.substr(0, target.decoder.find(':')));
+            if (gui::waterfall.vfos.count(panel)) { target.decoderPanel = panel; }
+            return;
+        }
+        if (command != receiver::PollQuery || (!self.enabled && !self.probing)) { return; }
+        double best = 1e12;
+        const double originalWidth = target.width;
+        const auto signals = self.analyzer.signals();
+        for (const auto& s : signals) {
+            const double delta = std::abs(target.hz - s.freqHz);
+            const double tolerance = std::max(500.0, std::min(originalWidth, s.bandwidthHz) * 0.6);
+            if (!s.activeNow || delta > tolerance || delta >= best) { continue; }
+            best = delta;
+            target.label = s.cls.label;
+            target.details = s.cls.details;
+            target.unsure = s.cls.unsure;
+            target.decoder = s.cls.decoder;
+            target.confidence = s.cls.confidence;
+            target.snr = s.snrDb;
+            if (s.bandwidthHz > 0) { target.width = s.bandwidthHz; }
+        }
+    }
+
     // ---- Data path ----------------------------------------------------------
 
     // Runs on the IQ front end's thread: must never block. It only copies samples
@@ -132,8 +221,8 @@ private:
     static void iqHandler(dsp::complex_t* data, int count, void* ctx) {
         SignalIdentifierModule* _this = (SignalIdentifierModule*)ctx;
         // The centre comes from a copy the GUI thread keeps (the waterfall's own value is not safe to read here)
-        _this->autorec.push((const sigid::cf*)data, (size_t)count, sigpath::iqFrontEnd.getEffectiveSamplerate(),
-                            _this->centreHz.load());
+        if (!_this->probing) { _this->autorec.push((const sigid::cf*)data, (size_t)count, sigpath::iqFrontEnd.getEffectiveSamplerate(),
+                            _this->centreHz.load()); }
         std::unique_lock<std::mutex> lck(_this->snapMtx, std::try_to_lock);
         if (!lck.owns_lock()) { return; }
         if (_this->snapWanted == 0 || _this->snapReady) { return; }
@@ -190,7 +279,7 @@ private:
                     std::lock_guard<std::mutex> lck(marksMtx);
                     marks.addPass(sigs, analyzer.passCount(), capStart, capEnd, center, (uint64_t)std::max(wfRows.load(), 100) + 50);
                 }
-                autorec.onPass(analyzer.signals(), analyzer.passCount(), nowSec(), std::time(nullptr), scanning);
+                if (!probing) { autorec.onPass(analyzer.signals(), analyzer.passCount(), nowSec(), std::time(nullptr), scanning); }
                 lastPassMs = (float)std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 if (scanning) {
                     if (settle > 0) { settle--; }   // the first capture after a retune may hold old samples
@@ -199,9 +288,10 @@ private:
             }
 
             // Wait for the next pass (fast while scanning)
-            float wait = scanning ? 0.05f : intervalSec;
+            const bool fast = fastScan.load();
+            float wait = scanning ? 0.05f : (probing || fast) ? 0.25f : intervalSec;
             std::unique_lock<std::mutex> lck(snapMtx);
-            snapCv.wait_for(lck, std::chrono::milliseconds((int)(wait * 1000.0f)), [&] { return !running; });
+            snapCv.wait_for(lck, std::chrono::milliseconds((int)(wait * 1000.0f)), [&] { return !running || (!fast && fastScan); });
             if (!running) { break; }
         }
     }
@@ -484,6 +574,10 @@ private:
 
     // Tune the Radio module to a signal and pick a matching demodulator
     static void listen(const sigid::TrackedSignal& s) {
+        receiver::defer([s] { listenNow(s); });
+    }
+
+    static void listenNow(const sigid::TrackedSignal& s) {
         std::string radio = findInstance("radio");
         if (radio.empty()) { return; }
         if (!core::moduleManager.instanceEnabled(radio)) { core::moduleManager.enableInstance(radio); }
@@ -507,6 +601,10 @@ private:
 
     // Open (creating if needed) the decoder module for a signal and tune it there
     static void openDecoder(const sigid::TrackedSignal& s) {
+        receiver::defer([s] { openDecoderNow(s); });
+    }
+
+    static void openDecoderNow(const sigid::TrackedSignal& s) {
         // "utility_decoder:<mode>": one module, many modes
         std::string module = s.cls.decoder, utilMode;
         if (module.rfind("utility_decoder:", 0) == 0) {
@@ -916,6 +1014,9 @@ private:
             noteLines(s);
             ImGui::Separator();
             if (canDecode(s) && ImGui::MenuItem(("Decode in " + instanceNameFor(s.cls.decoder)).c_str())) { openDecoder(s); }
+            if (ImGui::MenuItem("Tune to emitter")) {
+                receiver::requestEmitter(s.freqHz, s.bandwidthHz, std::numeric_limits<float>::quiet_NaN());
+            }
             if (ImGui::MenuItem("Listen")) { listen(s); }
             if (ImGui::MenuItem("Copy frequency")) {
                 char f[32];
@@ -941,7 +1042,11 @@ private:
     }
 
     void drawWindow(const std::vector<sigid::TrackedSignal>& sigs) {
-        ImGui::SetNextWindowSize(ImVec2(980, 320), ImGuiCond_FirstUseEver);
+        const auto* vp = ImGui::GetMainViewport();
+        const float w = (std::min)(1070.0f, vp->WorkSize.x - 24);
+        const float h = (std::min)(320.0f, vp->WorkSize.y * 0.38f);
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - w - 12, vp->WorkPos.y + vp->WorkSize.y - h - 72), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowBgAlpha(1.0f);
         bool open = true;
         if (!ImGui::Begin(CONCAT("Signal Identifier##", name), &open)) {
@@ -1186,6 +1291,8 @@ private:
 
     std::string name;
     bool enabled = false;
+    bool probing = false;
+    std::atomic<bool> fastScan{ false };
 
     // Data path
     dsp::stream<dsp::complex_t> iqStream;
@@ -1207,7 +1314,7 @@ private:
     float thresholdDb = 10.0f;
     float intervalSec = 1.0f;
     float captureMs = 200.0f;
-    bool showWindow = true;
+    bool showWindow = false;
     bool showLabels = true;
     bool activeOnly = false;
 

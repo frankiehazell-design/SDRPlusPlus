@@ -221,8 +221,10 @@ private:
         checkRetune();
         // First time: open at the right-hand side, clear of other decoder windows
         const ImGuiViewport* vp = ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 600, vp->WorkPos.y + 120), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize(ImVec2(520, 420), ImGuiCond_FirstUseEver);
+        const float w = (std::min)(520.0f, vp->WorkSize.x - 24.0f);
+        const float h = (std::min)(420.0f, vp->WorkSize.y * 0.4f);
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - w - 16, vp->WorkPos.y + vp->WorkSize.y - h - 72), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(w,h), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowBgAlpha(1.0f);
         bool open = true;
         if (!ImGui::Begin(CONCAT("TETRA Cell##", name), &open)) {
@@ -234,7 +236,7 @@ private:
         tetra::CellInfo c = receiver.snapshot();
         if (!c.haveSync) {
             ImGui::TextUnformatted(receiver.locked ? "Synchronising..." : "No TETRA downlink decoded yet.");
-            ImGui::TextDisabled("Tune the VFO onto a TETRA base station carrier (continuous signal, about 25 kHz wide).");
+            ImGui::TextWrapped("Tune the VFO onto a TETRA base station carrier (continuous signal, about 25 kHz wide).");
         }
         else if (ImGui::BeginTable(CONCAT("##tetra_cell_", name), 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
             ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Air encryption (observed)").x + 8);

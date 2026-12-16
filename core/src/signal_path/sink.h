@@ -63,6 +63,7 @@ public:
         bool running = false;
 
         float guiVolume = 1.0f;
+        bool scanMuted = false;
     };
 
     struct SinkProvider {
@@ -100,6 +101,7 @@ public:
     float getStreamSampleRate(std::string name);
 
     void setStreamSink(std::string name, std::string providerName);
+    void setScanMuted(const std::string& name, bool mute);
 
     void showVolumeSlider(std::string name, std::string prefix, float width, float btnHeight = -1.0f, int btnBorder = 0, bool sameLine = false);
 

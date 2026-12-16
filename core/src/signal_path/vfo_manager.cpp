@@ -14,15 +14,12 @@ VFOManager::VFO::VFO(std::string name, int reference, double offset, double band
     wtfVFO->maxBandwidth = maxBandwidth;
     wtfVFO->bandwidthLocked = bandwidthLocked;
     output = &dspVFO->out;
-    gui::waterfall.vfos[name] = wtfVFO;
+    gui::waterfall.addVFO(name, wtfVFO);
 }
 
 VFOManager::VFO::~VFO() {
     dspVFO->stop();
-    gui::waterfall.vfos.erase(name);
-    if (gui::waterfall.selectedVFO == name) {
-        gui::waterfall.selectFirstVFO();
-    }
+    gui::waterfall.removeVFO(name);
     sigpath::iqFrontEnd.removeVFO(name);
     delete wtfVFO;
 }

@@ -1,5 +1,7 @@
 #include "hrfreq.h"
 #include <utils/flog.h>
+#include <cmath>
+#include <cctype>
 
 namespace hrfreq {
 
@@ -44,6 +46,49 @@ namespace hrfreq {
 
         // Return the final string
         return finalBuf;
+    }
+
+    bool parseTuningInput(const std::string& input, double& hz) {
+        size_t i = input.find_first_not_of(" \t");
+        if (i == std::string::npos) { return false; }
+        double value = 0;
+        double fraction = 1;
+        bool decimal = false, digit = false;
+        for (; i < input.size(); ++i) {
+            char c = input[i];
+            if (c >= '0' && c <= '9') {
+                digit = true;
+                if (decimal) {
+                    fraction *= 0.1;
+                    value += (c - '0') * fraction;
+                }
+                else { value = value * 10 + (c - '0'); }
+            }
+            else if (c == ',' && !decimal && digit && i + 3 < input.size() &&
+                     std::isdigit((unsigned char)input[i + 1]) && std::isdigit((unsigned char)input[i + 2]) &&
+                     std::isdigit((unsigned char)input[i + 3]) &&
+                     (i + 4 >= input.size() || !std::isdigit((unsigned char)input[i + 4]))) {
+                // UK style thousands separator: a comma followed by exactly three digits.
+                continue;
+            }
+            else if ((c == '.' || c == ',') && !decimal) { decimal = true; }
+            else { break; }
+        }
+        if (!digit) { return false; }
+
+        size_t start = input.find_first_not_of(" \t", i);
+        std::string unit;
+        if (start != std::string::npos) {
+            unit = input.substr(start, input.find_last_not_of(" \t") - start + 1);
+            for (auto& c : unit) { c = (char)std::tolower((unsigned char)c); }
+        }
+        if (unit.empty() || unit == "mhz" || unit == "m") { value *= 1e6; }
+        else if (unit == "khz" || unit == "k") { value *= 1e3; }
+        else if (unit == "ghz" || unit == "g") { value *= 1e9; }
+        else if (unit != "hz") { return false; }
+        if (value > 999999999999.0 || value < 0.5) { return false; }
+        hz = std::round(value);
+        return true;
     }
 
     bool isNumeric(char c) {

@@ -39,7 +39,6 @@ namespace backend {
         style::loadFonts(root + "/res"); // TODO: Don't hardcode, use config
         icons::load(root + "/res");
         thememenu::applyTheme();
-        ImGui::GetStyle().ScaleAllSizes(style::uiScale);
         gui::mainWindow.setFirstMenuRender();
     }
 

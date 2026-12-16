@@ -5,6 +5,7 @@
 
 namespace style {
     SDRPP_EXPORT ImFont* baseFont;
+    SDRPP_EXPORT ImFont* titleFont;
     SDRPP_EXPORT ImFont* bigFont;
     SDRPP_EXPORT ImFont* hugeFont;
     SDRPP_EXPORT float uiScale;
@@ -19,4 +20,5 @@ namespace style {
 namespace ImGui {
     void LeftLabel(const char* text);
     void FillWidth();
+    bool TrackSlider(const char* id, float* value, float min, float max, float width);
 }

@@ -955,12 +955,39 @@ int main(int argc, char** argv) {
             ft.envelopeCv = k.cv;
             ft.carrierRatio = k.carrier;
             ft.symbolRate = k.rs;
+            if (std::string(k.what) == "NFM voice stays NFM") {
+                ft.snrDb = 22;
+                ft.voiceBandShare = 0.75f;
+                ft.fmDeviationHz = 1400;
+            }
             ft.fskLevels = k.rs > 0 && k.cv < 0.1f ? 2 : 0;
             Classification c = classify(ft, k.fHz);
             bool ok = c.decoder == k.decoder;
             printf("  %s %-28s -> %s (%s)\n", ok ? "ok  " : "FAIL", k.what, c.label.c_str(), c.decoder.empty() ? "no decoder" : c.decoder.c_str());
             if (!ok) { failures++; }
         }
+    }
+
+    {
+        Features nfm;
+        nfm.bandwidthHz = 12500;
+        nfm.envelopeCv = 0.04f;
+        nfm.fmDeviationHz = 1400;
+        nfm.snrDb = 22;
+        nfm.voiceBandShare = 0.75f;
+        auto reject = [&](Features f, double hz, const char* why) {
+            auto c = classify(f,hz);
+            bool ok = c.label != "NFM voice" && c.decoder != "radio:NFM";
+            printf("  %s reject false voice, %s -> %s\n",ok ? "ok  " : "FAIL",why,c.label.c_str());
+            if (!ok) { failures++; }
+        };
+        reject(nfm,96.1425e6,"narrow broadcast fragment");
+        auto weak = nfm; weak.snrDb = 4;
+        reject(weak,145.5e6,"weak channel");
+        auto tone = nfm; tone.dominantToneShare = 0.8f;
+        reject(tone,145.5e6,"single tone");
+        auto hiss = nfm; hiss.voiceBandShare = 0.12f;
+        reject(hiss,145.5e6,"discriminator hiss");
     }
 
     // Seen on air: a DMR beacon (185 ms bursts every 2 s) and a weak 1600 Bd wide-shift pager
@@ -1171,6 +1198,20 @@ int main(int argc, char** argv) {
         if (!wrote) { failures++; }
     }
 
+    {
+        // A weak stereo station can look like several narrow peaks. Verify
+        // the wide-channel pilot independently from the measured peak width.
+        Scene station(95.15e6,0.2);
+        addWfm(station,95.5e6,0.03,true,55000);
+        station.noise(0.024);
+        Scene quiet(95.15e6,0.2);
+        quiet.noise(0.025);
+        const bool ok = broadcastPilot(station.x.data(),station.x.size(),station.fs,355000) &&
+            !broadcastPilot(quiet.x.data(),quiet.x.size(),quiet.fs,355000) &&
+            !broadcastPilot(station.x.data(),station.x.size(),station.fs,-400000);
+        printf("  %s wide-channel stereo pilot and two noise controls\n",ok ? "ok  " : "FAIL");
+        if (!ok) { failures++; }
+    }
     if (failures) {
         printf("\n%d check(s) FAILED\n", failures);
         return 1;

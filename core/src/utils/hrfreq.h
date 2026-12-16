@@ -16,4 +16,7 @@ namespace hrfreq {
      * @return True on success, false otherwise.
     */
     bool fromString(const std::string& str, double& freq);
+
+    // Direct tuning defaults to MHz. Reject malformed or out-of-range input.
+    bool parseTuningInput(const std::string& input, double& hz);
 }

@@ -1,8 +1,11 @@
 #include <gui/widgets/waterfall.h>
+#include <gui/receiver_actions.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <imutils.h>
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <volk/volk.h>
 #include <utils/flog.h>
 #include <gui/gui.h>
@@ -11,6 +14,7 @@
 #include <core.h>
 #undef min
 #undef max
+#include <gui/widgets/signal_detection.h>
 
 float DEFAULT_COLOR_MAP[][3] = {
     { 0x00, 0x00, 0x20 },
@@ -50,30 +54,24 @@ inline double findBestRange(double bandwidth, int maxSteps) {
     return 50000000.0;
 }
 
-inline void printAndScale(double freq, char* buf) {
-    double freqAbs = fabs(freq);
-    if (freqAbs < 1000) {
-        sprintf(buf, "%.6g", freq);
+// Use enough decimals to distinguish neighbouring ticks even at high zoom.
+static void formatFrequency(char (&buf)[64], double hz, double stepHz = 1.0) {
+    const double magnitude = std::abs(hz);
+    const double unit = magnitude >= 1e9 ? 1e9 : magnitude >= 1e6 ? 1e6 : magnitude >= 1e3 ? 1e3 : 1.0;
+    const char* suffix = unit == 1e9 ? "GHz" : unit == 1e6 ? "MHz" : unit == 1e3 ? "kHz" : "Hz";
+    double step = stepHz / unit;
+    int decimals = 0;
+    while (decimals < 10 && std::abs(step - std::round(step)) > 1e-12) {
+        step *= 10;
+        ++decimals;
     }
-    else if (freqAbs < 1000000) {
-        sprintf(buf, "%.6lgK", freq / 1000.0);
-    }
-    else if (freqAbs < 1000000000) {
-        sprintf(buf, "%.6lgM", freq / 1000000.0);
-    }
-    else if (freqAbs < 1000000000000) {
-        sprintf(buf, "%.6lgG", freq / 1000000000.0);
-    }
+    snprintf(buf, sizeof(buf), "%.*f %s", decimals, hz / unit, suffix);
 }
 
 inline void doZoom(int offset, int width, int inSize, int outSize, float* in, float* out) {
-    // NOTE: REMOVE THAT SHIT, IT'S JUST A HACKY FIX
-    if (offset < 0) {
-        offset = 0;
-    }
-    if (width > 524288) {
-        width = 524288;
-    }
+    if (inSize <= 0 || outSize <= 0) { return; }
+    offset = std::clamp(offset, 0, inSize - 1);
+    width = std::clamp(width, 1, inSize - offset);
 
     float factor = (float)width / (float)outSize;
     float sFactor = ceilf(factor);
@@ -83,7 +81,7 @@ inline void doZoom(int offset, int width, int inSize, int outSize, float* in, fl
     int sId;
     for (int i = 0; i < outSize; i++) {
         maxVal = -INFINITY;
-        sId = (int)id;
+        sId = std::min((int)id, inSize - 1);
         uFactor = (sId + sFactor > inSize) ? sFactor - ((sId + sFactor) - inSize) : sFactor;
         for (int j = 0; j < uFactor; j++) {
             if (in[sId + j] > maxVal) { maxVal = in[sId + j]; }
@@ -109,7 +107,9 @@ namespace ImGui {
         lastWidgetSize.y = 0;
         latestFFT = new float[dataWidth];
         latestFFTHold = new float[dataWidth];
-        waterfallFb = new uint32_t[1];
+        std::fill_n(latestFFT, dataWidth, -1000.0f);
+        std::fill_n(latestFFTHold, dataWidth, -1000.0f);
+        waterfallFb = new uint32_t[dataWidth]{};
 
         viewBandwidth = 1.0;
         wholeBandwidth = 1.0;
@@ -121,50 +121,93 @@ namespace ImGui {
         glGenTextures(1, &textureId);
     }
 
+    void WaterFall::drawScales() {
+        ImDrawList* dl = window->DrawList;
+        const float s = style::uiScale;
+        const ImU32 grid = GetColorU32(ImGuiCol_Text, 0.11f);
+        const ImU32 tick = GetColorU32(ImGuiCol_Text, 0.38f);
+        const ImU32 label = GetColorU32(ImGuiCol_Text, 0.78f);
+        const float textY = roundf((freqAreaMin.y + freqAreaMax.y - GetTextLineHeight()) * 0.5f);
+        dl->AddRectFilled(ImVec2(widgetPos.x, freqAreaMin.y), ImVec2(widgetEndPos.x, freqAreaMax.y), GetColorU32(ImGuiCol_Text, 0.045f));
+        dl->AddText(ImVec2(fftAreaMin.x - CalcTextSize("dBFS").x - 8 * s, textY), label, "dBFS");
+
+        const float scale = fftHeight / (fftMax - fftMin);
+        char buf[64];
+        for (float db = floorf(fftMax / vRange) * vRange; db > fftMin; db -= vRange) {
+            const float y = roundf(fftAreaMax.y - (db - fftMin) * scale);
+            dl->AddLine(ImVec2(fftAreaMin.x, y), ImVec2(fftAreaMax.x, y), grid, s);
+            dl->AddLine(ImVec2(fftAreaMin.x - 4 * s, y), ImVec2(fftAreaMin.x, y), tick, s);
+            snprintf(buf, sizeof(buf), "%g", db);
+            ImVec2 size = CalcTextSize(buf);
+            if (y + size.y * 0.5f < freqAreaMin.y) {
+                dl->AddText(ImVec2(std::max(widgetPos.x, fftAreaMin.x - size.x - 8 * s), roundf(y - size.y * 0.5f)), label, buf);
+            }
+        }
+
+        // Reserve space in the ruler, keeping the signal and any module overlays unobscured.
+        float cursorLeft = 0, cursorRight = 0;
+        if ((mouseInFFT || mouseInWaterfall) && IsWindowHovered() && !IsMouseDown(ImGuiMouseButton_Left)) {
+            const int column = std::clamp<int>(GetMousePos().x - fftAreaMin.x, 0, dataWidth - 1);
+            const float x = fftAreaMin.x + column;
+            formatFrequency(buf, lowerFreq + column * viewBandwidth / dataWidth);
+            char readout[100];
+            const char* value = buf;
+            if (mouseInFFT && fftLines > 0 && std::isfinite(latestFFT[column]) && latestFFT[column] > -1000.0f) {
+                snprintf(readout, sizeof(readout), "%s   %.1f dBFS", buf, latestFFT[column]);
+                if (CalcTextSize(readout).x + 16 * s <= dataWidth) { value = readout; }
+            }
+            const float width = CalcTextSize(value).x + 16 * s;
+            if (width <= dataWidth) {
+                cursorLeft = std::clamp(x - width * 0.5f, fftAreaMin.x, fftAreaMax.x - width);
+                cursorRight = cursorLeft + width;
+                dl->AddLine(ImVec2(x, fftAreaMin.y), ImVec2(x, fftAreaMax.y), tick, s);
+                dl->AddRectFilled(ImVec2(cursorLeft, textY - 4 * s), ImVec2(cursorRight, textY + GetTextLineHeight() + 4 * s),
+                                  GetColorU32(ImGuiCol_CheckMark, 0.20f), 4 * s);
+                dl->AddText(ImVec2(cursorLeft + 8 * s, textY), GetColorU32(ImGuiCol_Text), value);
+            }
+        }
+
+        // Start one interval early so the partial interval at the left has minor ticks too.
+        const double pixelsPerHz = dataWidth / viewBandwidth;
+        float nextLabel = fftAreaMin.x;
+        bool labelled = false;
+        for (double freq = std::floor(lowerFreq / range) * range; freq <= upperFreq; freq += range) {
+            const float x = roundf(fftAreaMin.x + (freq - lowerFreq) * pixelsPerHz);
+            for (int i = 1; i < 5; ++i) {
+                const float minor = roundf(x + i * range * pixelsPerHz / 5);
+                if (minor > fftAreaMin.x && minor < fftAreaMax.x) {
+                    dl->AddLine(ImVec2(minor, fftAreaMax.y), ImVec2(minor, fftAreaMax.y + 3 * s), tick, s);
+                }
+            }
+            if (x < fftAreaMin.x) { continue; }
+            dl->AddLine(ImVec2(x, fftAreaMin.y), ImVec2(x, fftAreaMax.y), grid, s);
+            dl->AddLine(ImVec2(x, fftAreaMax.y), ImVec2(x, fftAreaMax.y + 6 * s), tick, s);
+            formatFrequency(buf, freq, range);
+            const float width = CalcTextSize(buf).x;
+            const float left = roundf(x - width * 0.5f);
+            if (left < nextLabel || left + width > fftAreaMax.x) { continue; }
+            if (left < cursorRight + 6 * s && left + width > cursorLeft - 6 * s) { continue; }
+            dl->AddText(ImVec2(left, textY), label, buf);
+            nextLabel = left + width + 12 * s;
+            labelled = true;
+        }
+        if (!labelled && cursorRight == 0) {
+            formatFrequency(buf, (lowerFreq + upperFreq) * 0.5);
+            float width = CalcTextSize(buf).x;
+            if (width <= dataWidth) { dl->AddText(ImVec2(fftAreaMin.x + (dataWidth - width) * 0.5f, textY), label, buf); }
+        }
+    }
+
     void WaterFall::drawFFT() {
         std::lock_guard<std::recursive_mutex> lck(latestFFTMtx);
-        // Calculate scaling factor
-        float startLine = floorf(fftMax / vRange) * vRange;
-        float vertRange = fftMax - fftMin;
-        float scaleFactor = fftHeight / vertRange;
-        char buf[100];
-
+        float scaleFactor = fftHeight / (fftMax - fftMin);
         ImU32 trace = ImGui::GetColorU32(ImGuiCol_PlotLines);
         ImU32 traceHold = ImGui::ColorConvertFloat4ToU32(gui::themeManager.fftHoldColor);
-        ImU32 shadow = ImGui::GetColorU32(ImGuiCol_PlotLines, 0.2);
-        ImU32 text = ImGui::GetColorU32(ImGuiCol_Text);
-        float textVOffset = 10.0f * style::uiScale;
-
-        // Vertical scale
-        for (float line = startLine; line > fftMin; line -= vRange) {
-            float yPos = fftAreaMax.y - ((line - fftMin) * scaleFactor);
-            window->DrawList->AddLine(ImVec2(fftAreaMin.x, roundf(yPos)),
-                                      ImVec2(fftAreaMax.x, roundf(yPos)),
-                                      IM_COL32(50, 50, 50, 255), style::uiScale);
-            sprintf(buf, "%d", (int)line);
-            ImVec2 txtSz = ImGui::CalcTextSize(buf);
-            window->DrawList->AddText(ImVec2(fftAreaMin.x - txtSz.x - textVOffset, roundf(yPos - (txtSz.y / 2.0))), text, buf);
-        }
-
-        // Horizontal scale
-        double startFreq = ceilf(lowerFreq / range) * range;
-        double horizScale = (double)dataWidth / viewBandwidth;
-        float scaleVOfsset = 7 * style::uiScale;
-        for (double freq = startFreq; freq < upperFreq; freq += range) {
-            double xPos = fftAreaMin.x + ((freq - lowerFreq) * horizScale);
-            window->DrawList->AddLine(ImVec2(roundf(xPos), fftAreaMin.y + 1),
-                                      ImVec2(roundf(xPos), fftAreaMax.y),
-                                      IM_COL32(50, 50, 50, 255), style::uiScale);
-            window->DrawList->AddLine(ImVec2(roundf(xPos), fftAreaMax.y),
-                                      ImVec2(roundf(xPos), fftAreaMax.y + scaleVOfsset),
-                                      text, style::uiScale);
-            printAndScale(freq, buf);
-            ImVec2 txtSz = ImGui::CalcTextSize(buf);
-            window->DrawList->AddText(ImVec2(roundf(xPos - (txtSz.x / 2.0)), fftAreaMax.y + txtSz.y), text, buf);
-        }
+        ImU32 shadow = ImGui::GetColorU32(ImGuiCol_PlotLines, 0.16f);
+        drawScales();
 
         // Data
-        if (latestFFT != NULL && fftLines != 0) {
+        if (latestFFT != NULL && fftLines > 0) {
             for (int i = 1; i < dataWidth; i++) {
                 double aPos = fftAreaMax.y - ((latestFFT[i - 1] - fftMin) * scaleFactor);
                 double bPos = fftAreaMax.y - ((latestFFT[i] - fftMin) * scaleFactor);
@@ -178,7 +221,7 @@ namespace ImGui {
         }
 
         // Hold
-        if (fftHold && latestFFT != NULL && latestFFTHold != NULL && fftLines != 0) {
+        if (fftHold && latestFFT != NULL && latestFFTHold != NULL && fftLines > 0) {
             for (int i = 1; i < dataWidth; i++) {
                 double aPos = fftAreaMax.y - ((latestFFTHold[i - 1] - fftMin) * scaleFactor);
                 double bPos = fftAreaMax.y - ((latestFFTHold[i] - fftMin) * scaleFactor);
@@ -194,22 +237,45 @@ namespace ImGui {
         args.max = fftAreaMax;
         args.lowFreq = lowerFreq;
         args.highFreq = upperFreq;
-        args.freqToPixelRatio = horizScale;
+        args.freqToPixelRatio = dataWidth / viewBandwidth;
         args.pixelToFreqRatio = viewBandwidth / (double)dataWidth;
         args.window = window;
         onFFTRedraw.emit(args);
 
-        // X Axis
+        ImU32 axis = ImGui::GetColorU32(ImGuiCol_Text, 0.24f);
         window->DrawList->AddLine(ImVec2(fftAreaMin.x, fftAreaMax.y),
                                   ImVec2(fftAreaMax.x, fftAreaMax.y),
-                                  text, style::uiScale);
-        // Y Axis
+                                  axis, style::uiScale);
         window->DrawList->AddLine(ImVec2(fftAreaMin.x, fftAreaMin.y),
                                   ImVec2(fftAreaMin.x, fftAreaMax.y - 1),
-                                  text, style::uiScale);
+                                  axis, style::uiScale);
     }
 
     void WaterFall::drawWaterfall() {
+        const float s = style::uiScale;
+        const float midX = (wfMin.x + wfMax.x) * 0.5f;
+        const float split = freqAreaMax.y;
+        const bool resizing = mouseInFFTResize || fftResizeSelect;
+        window->DrawList->AddLine(ImVec2(widgetPos.x, split), ImVec2(widgetEndPos.x, split),
+                                  resizing ? GetColorU32(ImGuiCol_CheckMark) : GetColorU32(ImGuiCol_Text, 0.15f), s);
+        window->DrawList->AddRectFilled(ImVec2(midX - 16 * s, split - 3 * s), ImVec2(midX + 16 * s, split),
+                                        GetColorU32(resizing ? ImGuiCol_CheckMark : ImGuiCol_TextDisabled), 2 * s);
+        if (!fftLines && !gui::mainWindow.isPlaying()) {
+            const char* hint = "Select a source and press Start";
+            const ImVec2 size = CalcTextSize(hint);
+            const float midY = (wfMin.y + wfMax.y) * 0.5f;
+            if (size.x + 16 * s <= dataWidth && waterfallHeight >= 72 * s) {
+                constexpr int heights[] = { 3, 6, 10, 5, 14, 8, 4, 7, 3 };
+                for (int i = 0; i < 9; ++i) {
+                    const float x = midX + (i - 4) * 5 * s;
+                    const float y = midY - 12 * s;
+                    window->DrawList->AddRectFilled(ImVec2(x - 1.5f * s, y - heights[i] * s),
+                                                    ImVec2(x + 1.5f * s, y + heights[i] * s), GetColorU32(ImGuiCol_CheckMark, 0.7f), 1.5f * s);
+                }
+                window->DrawList->AddText(ImVec2(midX - size.x * 0.5f, midY + 12 * s), GetColorU32(ImGuiCol_Text, 0.7f), hint);
+            }
+            return;
+        }
         if (waterfallUpdate) {
             waterfallUpdate = false;
             updateWaterfallTexture();
@@ -225,8 +291,109 @@ namespace ImGui {
             for (auto const& [name, vfo] : vfos) {
                 window->DrawList->AddRectFilled(vfo->wfRectMin, vfo->wfRectMax, vfo->color);
                 if (!vfo->lineVisible) { continue; }
-                window->DrawList->AddLine(vfo->wfLineMin, vfo->wfLineMax, (name == selectedVFO) ? IM_COL32(255, 0, 0, 255) : IM_COL32(255, 255, 0, 255), style::uiScale);
+                window->DrawList->AddLine(vfo->wfLineMin, vfo->wfLineMax, GetColorU32(name == selectedVFO ? ImGuiCol_PlotLinesHovered : ImGuiCol_PlotHistogram), s);
             }
+        }
+    }
+
+    void WaterFall::drawSignalMarkers() {
+        if (!showSignalMarkers || !rawFFTs || !fftLines || rawFFTSize < 5 ||
+            wholeBandwidth <= 0 || viewBandwidth <= 0 || fftMax <= fftMin) {
+            markers.clear();
+            markerSpectrum.clear();
+            return;
+        }
+        const double now = ImGui::GetTime();
+        const bool reset = markerSpectrum.empty() || markerLow != lowerFreq || markerSpan != viewBandwidth;
+        if (reset || (fftGeneration != markerGeneration && now - markerTime >= 0.075)) {
+            markerTime = now;
+            markerGeneration = fftGeneration;
+            markerLow = lowerFreq;
+            markerSpan = viewBandwidth;
+            // Preserve narrow carriers while bounding the detector cost at large FFT sizes.
+            const double bin = wholeBandwidth / rawFFTSize;
+            const double base = centerFreq - wholeBandwidth * 0.5;
+            const int first = std::clamp(int(std::floor((lowerFreq - base) / bin)), 0, rawFFTSize - 1);
+            const int end = std::clamp(int(std::ceil((upperFreq - base) / bin)), first + 1, rawFFTSize);
+            const int stride = (end - first + 4095) / 4096;
+            const int count = (end - first + stride - 1) / stride;
+            const bool smooth = !reset && markerSpectrum.size() == size_t(count);
+            markerSpectrum.resize(count);
+            const float* raw = rawFFTs + currentFFTLine * rawFFTSize;
+            const int rows = waterfallVisible ? std::min(fftLines, 4) : 1;
+            for (int i = 0; i < count; ++i) {
+                const int start = first + i * stride;
+                float db = 0;
+                for (int r = 0; r < rows; ++r) {
+                    const float* line = r == 0 ? raw : rawFFTs + ((currentFFTLine + r) % waterfallHeight) * rawFFTSize;
+                    db += *std::max_element(line + start, line + std::min(end, start + stride));
+                }
+                db /= rows;
+                float& value = markerSpectrum[i];
+                value = smooth && std::isfinite(value) ? value * 0.62f + db * 0.38f : db;
+            }
+            markers.clear();
+            for (const auto& peak : signal_detection::findPeaks(markerSpectrum.data(), count)) {
+                double index = first + peak.center * stride + (stride - 1) * 0.5;
+                if (stride > 1 && peak.right - peak.left <= 1) {
+                    const float* begin = raw + first + peak.left * stride;
+                    const float* limit = raw + std::min(end, first + (peak.right + 1) * stride);
+                    index = std::max_element(begin, limit) - raw;
+                }
+                const double hz = base + index * bin;
+                if (hz >= 0 && hz >= lowerFreq && hz <= upperFreq) {
+                    markers.push_back({hz, (peak.right - peak.left + 1) * stride * bin, peak.level});
+                }
+            }
+        }
+
+        const float s = style::uiScale;
+        const float half = 9 * s;
+        const double px = dataWidth / viewBandwidth;
+        const ImVec2 mouse = ImGui::GetMousePos();
+        const bool interactive = !gui::mainWindow.lockWaterfallControls && !inputHandled &&
+            ImGui::IsWindowHovered() && IS_IN_AREA(mouse, fftAreaMin, fftAreaMax);
+        const SignalMarker* hovered = nullptr;
+        float best = 1e9f;
+        window->DrawList->PushClipRect(fftAreaMin, fftAreaMax, true);
+        for (const auto& mark : markers) {
+            if (mark.level < fftMin) { continue; }
+            const float x = fftAreaMin.x + (mark.frequency - lowerFreq) * px;
+            const float y = std::max(fftAreaMin.y + half + s, fftAreaMax.y - (mark.level - fftMin) * fftHeight / (fftMax - fftMin));
+            const float w = std::clamp(float(mark.width * px / 2) + 3*s, half, 24*s);
+            const float dx = std::abs(mouse.x - x), dy = std::abs(mouse.y - y);
+            const bool hit = interactive && dx <= w + 5*s && dy <= half + 7*s;
+            if (hit && dx + dy < best) { hovered = &mark; best = dx + dy; }
+            const ImVec2 a(x-w, y-half), b(x+w, y+half);
+            window->DrawList->AddRectFilled(a, b, IM_COL32(255, 50, 60, hit ? 75 : 20), 2*s);
+            window->DrawList->AddRect(a, b, IM_COL32(255, 70, 75, 255), 2*s, 0, (hit ? 2.5f : 1.7f)*s);
+        }
+        window->DrawList->PopClipRect();
+        char label[64];
+        if (hovered) {
+            formatFrequency(label, std::round(hovered->frequency));
+            ImGui::SetTooltip("Estimated center  %s\nRight-click to tune", label);
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                // Freeze the estimate while new FFT frames arrive behind the menu.
+                popupSignal = *hovered;
+                popupSignal.frequency = std::round(popupSignal.frequency);
+                ImGui::OpenPopup("##emitter");
+            }
+        }
+        if (ImGui::BeginPopup("##emitter")) {
+            formatFrequency(label, popupSignal.frequency);
+            ImGui::TextDisabled("Estimated center");
+            ImGui::TextUnformatted(label);
+            ImGui::TextDisabled("%.2f kHz   %.1f dBFS", popupSignal.width / 1000, popupSignal.level);
+            ImGui::Separator();
+            if (ImGui::MenuItem("Tune to emitter")) {
+                receiver::requestEmitter(popupSignal.frequency, popupSignal.width, popupSignal.level);
+            }
+            if (ImGui::MenuItem("Tune frequency only")) {
+                gui::freqSelect.setFrequency((int64_t)popupSignal.frequency);
+                gui::freqSelect.frequencyChanged = true;
+            }
+            ImGui::EndPopup();
         }
     }
 
@@ -236,18 +403,34 @@ namespace ImGui {
         }
     }
 
+    void WaterFall::addVFO(const std::string& name, WaterfallVFO* vfo) {
+        std::lock_guard<std::recursive_mutex> lock(buf_mtx);
+        vfos[name] = vfo;
+    }
+
+    void WaterFall::removeVFO(const std::string& name) {
+        std::lock_guard<std::recursive_mutex> lock(buf_mtx);
+        auto entry = vfos.find(name);
+        if (entry == vfos.end()) { return; }
+        if (relatedVfo == entry->second) {
+            relatedVfo = nullptr;
+            vfoBorderSelect = false;
+        }
+        vfos.erase(entry);
+        if (selectedVFO == name) { selectFirstVFO(); }
+    }
+
+    void WaterFall::selectVFO(const std::string& name) {
+        std::lock_guard<std::recursive_mutex> lock(buf_mtx);
+        if (vfos.find(name) == vfos.end()) { return; }
+        selectedVFO = name;
+        selectedVFOChanged = true;
+    }
+
     void WaterFall::selectFirstVFO() {
-        bool available = false;
-        for (auto const& [name, vfo] : vfos) {
-            available = true;
-            selectedVFO = name;
-            selectedVFOChanged = true;
-            return;
-        }
-        if (!available) {
-            selectedVFO = "";
-            selectedVFOChanged = true;
-        }
+        std::lock_guard<std::recursive_mutex> lock(buf_mtx);
+        selectedVFO = vfos.empty() ? "" : vfos.begin()->first;
+        selectedVFOChanged = true;
     }
 
     void WaterFall::processInputs() {
@@ -264,10 +447,12 @@ namespace ImGui {
         bool mouseClicked = ImGui::ButtonBehavior(ImRect(fftAreaMin, wfMax), GetID("WaterfallID"), &mouseHovered, &mouseHeld,
                                                   ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_PressedOnClick);
 
-        mouseInFFTResize = (dragOrigin.x > widgetPos.x && dragOrigin.x < widgetPos.x + widgetSize.x && dragOrigin.y >= widgetPos.y + newFFTAreaHeight - (2.0f * style::uiScale) && dragOrigin.y <= widgetPos.y + newFFTAreaHeight + (2.0f * style::uiScale));
-        mouseInFreq = IS_IN_AREA(dragOrigin, freqAreaMin, freqAreaMax);
-        mouseInFFT = IS_IN_AREA(dragOrigin, fftAreaMin, fftAreaMax);
-        mouseInWaterfall = IS_IN_AREA(dragOrigin, wfMin, wfMax);
+        const bool overView = ImGui::IsWindowHovered() || mouseHeld;
+        mouseInFFTResize = overView && waterfallVisible && dragOrigin.x > widgetPos.x && dragOrigin.x < widgetEndPos.x &&
+                           fabsf(dragOrigin.y - freqAreaMax.y) <= 4 * style::uiScale;
+        mouseInFreq = overView && !mouseInFFTResize && IS_IN_AREA(dragOrigin, freqAreaMin, freqAreaMax);
+        mouseInFFT = overView && IS_IN_AREA(dragOrigin, fftAreaMin, fftAreaMax);
+        mouseInWaterfall = overView && waterfallVisible && !mouseInFFTResize && IS_IN_AREA(dragOrigin, wfMin, wfMax);
 
         int mouseWheel = ImGui::GetIO().MouseWheel;
 
@@ -306,6 +491,9 @@ namespace ImGui {
                 fftResizeSelect = true;
                 targetFound = true;
             }
+        }
+        else if (mouseInFreq) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
         }
 
         // If mouse was clicked inside the central part, check what was clicked
@@ -353,8 +541,7 @@ namespace ImGui {
         // If the FFT resize bar was selected, resize FFT accordingly
         if (fftResizeSelect) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
-            newFFTAreaHeight = mousePos.y - widgetPos.y;
-            newFFTAreaHeight = std::clamp<float>(newFFTAreaHeight, 150, widgetSize.y - 50);
+            newFFTAreaHeight = clampSplitHeight(mousePos.y - widgetPos.y);
             ImGui::GetForegroundDrawList()->AddLine(ImVec2(widgetPos.x, newFFTAreaHeight + widgetPos.y), ImVec2(widgetEndPos.x, newFFTAreaHeight + widgetPos.y),
                                                     ImGui::GetColorU32(ImGuiCol_SeparatorActive), style::uiScale);
             return;
@@ -440,7 +627,7 @@ namespace ImGui {
 
         // If the left and right keys are pressed while hovering the freq scale, move it too
         bool leftKeyPressed = ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
-        if ((leftKeyPressed || ImGui::IsKeyPressed(ImGuiKey_RightArrow)) && mouseInFreq) {
+        if ((leftKeyPressed || ImGui::IsKeyPressed(ImGuiKey_RightArrow)) && mouseInFreq && !GetIO().WantTextInput) {
             viewOffset += leftKeyPressed ? (viewBandwidth / 20.0) : (-viewBandwidth / 20.0);
 
             if (viewOffset + (viewBandwidth / 2.0) > wholeBandwidth / 2.0) {
@@ -478,33 +665,31 @@ namespace ImGui {
                 }
             }
         }
-        else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        else if (overView && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             // Check if a VFO is hovered. If yes, show tooltip
             for (auto const& [name, _vfo] : vfos) {
                 if (ImGui::IsMouseHoveringRect(_vfo->rectMin, _vfo->rectMax) || ImGui::IsMouseHoveringRect(_vfo->wfRectMin, _vfo->wfRectMax)) {
-                    char buf[128];
+                    char buf[64];
                     ImGui::BeginTooltip();
 
                     ImGui::TextUnformatted(name.c_str());
+                    formatFrequency(buf, _vfo->generalOffset + centerFreq);
+                    ImGui::TextUnformatted(buf);
 
                     if (ImGui::GetIO().KeyCtrl) {
                         ImGui::Separator();
-                        printAndScale(_vfo->generalOffset + centerFreq, buf);
-                        ImGui::Text("Frequency: %sHz", buf);
-                        printAndScale(_vfo->bandwidth, buf);
-                        ImGui::Text("Bandwidth: %sHz", buf);
-                        ImGui::Text("Bandwidth Locked: %s", _vfo->bandwidthLocked ? "Yes" : "No");
+                        formatFrequency(buf, _vfo->bandwidth);
+                        ImGui::Text("Bandwidth  %s%s", buf, _vfo->bandwidthLocked ? " (locked)" : "");
 
                         float strength, snr;
                         if (calculateVFOSignalInfo(waterfallVisible ? &rawFFTs[currentFFTLine * rawFFTSize] : rawFFTs, _vfo, strength, snr)) {
-                            ImGui::Text("Strength: %0.1fdBFS", strength);
-                            ImGui::Text("SNR: %0.1fdB", snr);
-                        }
-                        else {
-                            ImGui::TextUnformatted("Strength: ---.-dBFS");
-                            ImGui::TextUnformatted("SNR: ---.-dB");
+                            ImGui::Text("Strength  %0.1f dBFS", strength);
+                            ImGui::Text("SNR  %0.1f dB", snr);
                         }
                     }
+#ifndef __ANDROID__
+                    else { ImGui::TextDisabled("Hold Ctrl for details"); }
+#endif
 
                     ImGui::EndTooltip();
                     break;
@@ -512,6 +697,7 @@ namespace ImGui {
             }
         }
 
+        if (GetIO().WantTextInput) { return; }
         // Handle Page Up to cycle through VFOs
         if (ImGui::IsKeyPressed(ImGuiKey_PageUp) && selVfo != NULL) {
             std::string next = (--vfos.end())->first;
@@ -588,10 +774,11 @@ namespace ImGui {
             avgCount++;
         }
 
+        if (!avgCount || vfoMinOffset >= rawFFTSize) { return false; }
         avg /= (double)(avgCount);
 
         // Calculate max
-        for (int i = vfoMinOffset; i <= vfoMaxOffset; i++) {
+        for (int i = vfoMinOffset; i <= vfoMaxOffset && i < rawFFTSize; i++) {
             if (fftLine[i] > max) { max = fftLine[i]; }
         }
 
@@ -624,11 +811,8 @@ namespace ImGui {
                 }
             }
 
-            for (int i = count; i < waterfallHeight; i++) {
-                for (int j = 0; j < dataWidth; j++) {
-                    waterfallFb[(i * dataWidth) + j] = (uint32_t)255 << 24;
-                }
-            }
+            // Empty rows are transparent so switching themes also updates unused history.
+            std::fill(waterfallFb + count * dataWidth, waterfallFb + waterfallHeight * dataWidth, 0u);
         }
         delete[] tempData;
         waterfallUpdate = true;
@@ -708,7 +892,7 @@ namespace ImGui {
         };
 
         auto drawSpan = [&](const bandplan::Band_t& b, int row) {
-            if (!visible(b.start, b.end)) { return; }
+            if (!visible(b.start, b.end) || (row + 1) * rowH > fftHeight) { return; }
             bool startVis = b.start > lowerFreq, endVis = b.end < upperFreq;
             float aPos = std::max(xOf(std::max(b.start, lowerFreq)), fftAreaMin.x + 1);
             float bPos = xOf(std::min(b.end, upperFreq));
@@ -734,7 +918,7 @@ namespace ImGui {
 
         for (auto& [b, lane] : placed) { drawSpan(*b, b->level == 0 ? lane : lanes[0] + lane); }
 
-        if (showMark) {
+        if (showMark && (lanes[0] + lanes[1] + 1) * rowH <= fftHeight) {
             int row = lanes[0] + lanes[1];
             float top, bot;
             rowRect(row, top, bot);
@@ -796,6 +980,9 @@ namespace ImGui {
             if (rank > best) { hit = &h; }
         }
         if (!hit) { return; }
+        if (bandplanClickTune && !selectedVFO.empty() && (hit->marker || hit->band->level >= 1)) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        }
         const std::string& name = hit->marker ? hit->marker->name : hit->band->name;
         const std::string& mode = hit->marker ? hit->marker->mode : hit->band->mode;
         const std::string& notes = hit->marker ? hit->marker->notes : hit->band->notes;
@@ -874,33 +1061,50 @@ namespace ImGui {
     }
 
     void WaterFall::onPositionChange() {
-        // Nothing to see here...
+        fftAreaMin = ImVec2(widgetPos.x + 50 * style::uiScale, widgetPos.y + 10 * style::uiScale);
+        fftAreaMax = ImVec2(fftAreaMin.x + dataWidth, fftAreaMin.y + fftHeight);
+        freqAreaMin = ImVec2(fftAreaMin.x, fftAreaMax.y + 1);
+        freqAreaMax = ImVec2(fftAreaMax.x, fftAreaMax.y + 40 * style::uiScale);
+        wfMin = ImVec2(fftAreaMin.x, freqAreaMax.y + 1);
+        wfMax = ImVec2(fftAreaMax.x, wfMin.y + (waterfallVisible ? waterfallHeight : 0));
+        bandplanHits.clear();
+        updateAllVFOs();
+    }
+
+    // Keep both graphs usable in shorter windows without overwriting the saved split.
+    int WaterFall::clampSplitHeight(int height) const {
+        const int ruler = 50 * style::uiScale;
+        const int available = (int)widgetSize.y - ruler - 1;
+        const int minSpectrum = std::min<int>(100 * style::uiScale, available / 3);
+        const int minHistory = std::min<int>(48 * style::uiScale, available / 3);
+        return std::clamp(height, ruler + minSpectrum, ruler + available - minHistory);
     }
 
     void WaterFall::onResize() {
         std::lock_guard<std::recursive_mutex> lck(latestFFTMtx);
         std::lock_guard<std::mutex> lck2(smoothingBufMtx);
         // return if widget is too small
-        if (widgetSize.x < 100 || widgetSize.y < 100) {
+        if (widgetSize.x < 100 * style::uiScale || widgetSize.y < 100 * style::uiScale) {
             return;
         }
 
-        int lastWaterfallHeight = waterfallHeight;
+        const int lastWaterfallHeight = waterfallHeight;
+        const int lastWidth = dataWidth;
 
         if (waterfallVisible) {
-            FFTAreaHeight = std::min<int>(FFTAreaHeight, widgetSize.y - (50.0f * style::uiScale));
-            newFFTAreaHeight = FFTAreaHeight;
-            fftHeight = FFTAreaHeight - (50.0f * style::uiScale);
-            waterfallHeight = widgetSize.y - fftHeight - (50.0f * style::uiScale) - 2;
+            newFFTAreaHeight = clampSplitHeight(FFTAreaHeight);
+            fftHeight = newFFTAreaHeight - 50 * style::uiScale;
+            waterfallHeight = widgetSize.y - newFFTAreaHeight - 1;
         }
         else {
             fftHeight = widgetSize.y - (50.0f * style::uiScale);
         }
         dataWidth = widgetSize.x - (60.0f * style::uiScale);
 
-        if (waterfallVisible) {
+        // A sidebar resize only changes the display width. Leave the raw history ring in place.
+        if (waterfallVisible && (waterfallHeight != lastWaterfallHeight || !rawFFTs)) {
             // Raw FFT resize
-            fftLines = std::min<int>(fftLines, waterfallHeight) - 1;
+            fftLines = std::min(fftLines, waterfallHeight);
             if (rawFFTs != NULL) {
                 if (currentFFTLine != 0) {
                     float* tempWF = new float[currentFFTLine * rawFFTSize];
@@ -919,24 +1123,25 @@ namespace ImGui {
             // ==============
         }
 
-        // Reallocate display FFT
-        if (latestFFT != NULL) {
+        if (lastWidth != dataWidth) {
             delete[] latestFFT;
-        }
-        latestFFT = new float[dataWidth];
-
-        // Reallocate hold FFT
-        if (latestFFTHold != NULL) {
             delete[] latestFFTHold;
-        }
-        latestFFTHold = new float[dataWidth];
-
-        // Reallocate smoothing buffer
-        if (fftSmoothing) {
-            if (smoothingBuf) { delete[] smoothingBuf; }
-            smoothingBuf = new float[dataWidth];
-            for (int i = 0; i < dataWidth; i++) {
-                smoothingBuf[i] = -1000.0f; 
+            latestFFT = new float[dataWidth];
+            latestFFTHold = new float[dataWidth];
+            std::fill_n(latestFFTHold, dataWidth, -1000.0f);
+            // Retain the last spectrum even when the receiver is stopped.
+            if (rawFFTs && fftLines > 0) {
+                int count = (viewBandwidth / wholeBandwidth) * rawFFTSize;
+                int start = (rawFFTSize / 2.0) * (viewOffset / (wholeBandwidth / 2.0) + 1) - count / 2;
+                doZoom(start, count, rawFFTSize, dataWidth, rawFFTs + currentFFTLine * rawFFTSize, latestFFT);
+            }
+            else {
+                std::fill_n(latestFFT, dataWidth, -1000.0f);
+            }
+            if (fftSmoothing) {
+                delete[] smoothingBuf;
+                smoothingBuf = new float[dataWidth];
+                std::copy_n(latestFFT, dataWidth, smoothingBuf);
             }
         }
 
@@ -945,60 +1150,44 @@ namespace ImGui {
             waterfallFb = new uint32_t[dataWidth * waterfallHeight];
             memset(waterfallFb, 0, dataWidth * waterfallHeight * sizeof(uint32_t));
         }
-        for (int i = 0; i < dataWidth; i++) {
-            latestFFT[i] = -1000.0f; // Hide everything
-            latestFFTHold[i] = -1000.0f;
-        }
 
-        fftAreaMin = ImVec2(widgetPos.x + (50.0f * style::uiScale), widgetPos.y + (9.0f * style::uiScale));
-        fftAreaMax = ImVec2(fftAreaMin.x + dataWidth, fftAreaMin.y + fftHeight + 1);
-
-        freqAreaMin = ImVec2(fftAreaMin.x, fftAreaMax.y + 1);
-        freqAreaMax = ImVec2(fftAreaMax.x, fftAreaMax.y + (40.0f * style::uiScale));
-
-        wfMin = ImVec2(fftAreaMin.x, freqAreaMax.y + 1);
-        wfMax = ImVec2(fftAreaMin.x + dataWidth, wfMin.y + waterfallHeight);
-
-        maxHSteps = dataWidth / (ImGui::CalcTextSize("000.000").x + 10);
-        maxVSteps = fftHeight / (ImGui::CalcTextSize("000.000").y);
+        maxHSteps = std::max<int>(2, dataWidth / (ImGui::CalcTextSize("000.000 MHz").x + 16 * style::uiScale));
+        maxVSteps = std::max<int>(2, fftHeight / (ImGui::GetTextLineHeight() * 1.6f));
 
         range = findBestRange(viewBandwidth, maxHSteps);
         vRange = findBestRange(fftMax - fftMin, maxVSteps);
 
         updateWaterfallFb();
-        updateAllVFOs();
+        onPositionChange();
     }
 
     void WaterFall::draw() {
-        buf_mtx.lock();
+        std::lock_guard<std::recursive_mutex> lck(buf_mtx);
         window = GetCurrentWindow();
+        mouseInFFTResize = mouseInFreq = mouseInFFT = mouseInWaterfall = false;
 
-        widgetPos = ImGui::GetWindowContentRegionMin();
-        widgetEndPos = ImGui::GetWindowContentRegionMax();
-        widgetPos.x += window->Pos.x;
-        widgetPos.y += window->Pos.y;
-        widgetEndPos.x += window->Pos.x - 4; // Padding
-        widgetEndPos.y += window->Pos.y;
-        widgetSize = ImVec2(widgetEndPos.x - widgetPos.x, widgetEndPos.y - widgetPos.y);
+        const ImVec2 origin = ImGui::GetWindowContentRegionMin();
+        const ImVec2 end = ImGui::GetWindowContentRegionMax();
+        if (end.x - origin.x < 100 * style::uiScale || end.y - origin.y < 100 * style::uiScale) { return; }
+        widgetPos = ImVec2(origin.x + window->Pos.x, origin.y + window->Pos.y);
+        widgetEndPos = ImVec2(end.x + window->Pos.x, end.y + window->Pos.y);
+        widgetSize = ImVec2(end.x - origin.x, end.y - origin.y);
 
         if (selectedVFO == "" && vfos.size() > 0) {
             selectFirstVFO();
         }
 
-        if (widgetPos.x != lastWidgetPos.x || widgetPos.y != lastWidgetPos.y) {
-            lastWidgetPos = widgetPos;
-            onPositionChange();
-        }
         if (widgetSize.x != lastWidgetSize.x || widgetSize.y != lastWidgetSize.y) {
             lastWidgetSize = widgetSize;
             onResize();
         }
+        else if (widgetPos.x != lastWidgetPos.x || widgetPos.y != lastWidgetPos.y) {
+            onPositionChange();
+        }
+        lastWidgetPos = widgetPos;
 
-        //window->DrawList->AddRectFilled(widgetPos, widgetEndPos, IM_COL32( 0, 0, 0, 255 ));
         ImU32 bg = ImGui::ColorConvertFloat4ToU32(gui::themeManager.waterfallBg);
         window->DrawList->AddRectFilled(widgetPos, widgetEndPos, bg);
-        window->DrawList->AddRect(widgetPos, widgetEndPos, IM_COL32(50, 50, 50, 255), 0.0, 0, style::uiScale);
-        window->DrawList->AddLine(ImVec2(widgetPos.x, freqAreaMax.y), ImVec2(widgetPos.x + widgetSize.x, freqAreaMax.y), IM_COL32(50, 50, 50, 255), style::uiScale);
 
         if (!gui::mainWindow.lockWaterfallControls) {
             inputHandled = false;
@@ -1025,6 +1214,18 @@ namespace ImGui {
 
         updateAllVFOs(true);
 
+        // A stopped source won't push a new frame to remap the trace after a pan or zoom.
+        if (rawFFTs && fftLines && latestFFT && wholeBandwidth > 0 &&
+            (traceOffset != viewOffset || traceSpan != viewBandwidth)) {
+            std::lock_guard<std::recursive_mutex> lock(latestFFTMtx);
+            const int count = (viewBandwidth / wholeBandwidth) * rawFFTSize;
+            const int start = (viewOffset / wholeBandwidth + 0.5) * rawFFTSize - count / 2;
+            doZoom(start, count, rawFFTSize, dataWidth, rawFFTs + currentFFTLine * rawFFTSize, latestFFT);
+            if (fftSmoothing) { std::copy_n(latestFFT, dataWidth, smoothingBuf); }
+            if (fftHold) { std::fill_n(latestFFTHold, dataWidth, -1000.0f); }
+            traceOffset = viewOffset;
+            traceSpan = viewBandwidth;
+        }
         drawFFT();
         if (waterfallVisible) {
             drawWaterfall();
@@ -1033,6 +1234,7 @@ namespace ImGui {
         if (bandplan != NULL && bandplanVisible) {
             drawBandPlan();
         }
+        drawSignalMarkers();
         if (waterfallVisible) {
             FFTRedrawArgs wargs;
             wargs.min = wfMin;
@@ -1044,13 +1246,6 @@ namespace ImGui {
             wargs.window = window;
             onWaterfallRedraw.emit(wargs);
         }
-
-        if (!waterfallVisible) {
-            buf_mtx.unlock();
-            return;
-        }
-
-        buf_mtx.unlock();
     }
 
     float* WaterFall::getFFTBuffer() {
@@ -1069,6 +1264,9 @@ namespace ImGui {
     void WaterFall::pushFFT() {
         if (rawFFTs == NULL) { return; }
         std::lock_guard<std::recursive_mutex> lck(latestFFTMtx);
+        ++fftGeneration;
+        traceOffset = viewOffset;
+        traceSpan = viewBandwidth;
         double offsetRatio = viewOffset / (wholeBandwidth / 2.0);
         int drawDataSize = (viewBandwidth / wholeBandwidth) * rawFFTSize;
         int drawDataStart = (((double)rawFFTSize / 2.0) * (offsetRatio + 1)) - (drawDataSize / 2);
@@ -1154,20 +1352,34 @@ namespace ImGui {
         updateWaterfallFb();
     }
 
+    bool WaterFall::hasSpectrum() {
+        std::lock_guard<std::recursive_mutex> lock(buf_mtx);
+        return fftLines > 0;
+    }
+
+    void WaterFall::setSignalRange(float floor, float ceiling, bool refresh) {
+        std::lock_guard<std::recursive_mutex> lock(buf_mtx);
+        fftMin = waterfallMin = floor;
+        fftMax = waterfallMax = ceiling;
+        vRange = findBestRange(fftMax - fftMin, maxVSteps);
+        if (refresh || _fullUpdate) { updateWaterfallFb(); }
+    }
+
     void WaterFall::autoRange() {
-        std::lock_guard<std::recursive_mutex> lck(latestFFTMtx);
-        float min = INFINITY;
-        float max = -INFINITY;
-        for (int i = 0; i < dataWidth; i++) {
-            if (latestFFT[i] < min) {
-                min = latestFFT[i];
-            }
-            if (latestFFT[i] > max) {
-                max = latestFFT[i];
-            }
+        std::lock_guard<std::recursive_mutex> lock(buf_mtx);
+        if (!fftLines) { return; }
+        // Ignore isolated dips and leave space below the noise floor for band labels.
+        std::vector<float> valid;
+        for (int i = 0; i < dataWidth; ++i) {
+            if (std::isfinite(latestFFT[i]) && latestFFT[i] >= -160) { valid.push_back(latestFFT[i]); }
         }
-        fftMin = min - 5;
-        fftMax = max + 5;
+        if (valid.empty()) { return; }
+        auto low = valid.begin() + valid.size()/10;
+        std::nth_element(valid.begin(), low, valid.end());
+        float peak = *std::max_element(valid.begin(), valid.end());
+        float floor = std::clamp(std::floor(*low - std::max(10.0f, (peak - *low) * 0.4f)), -160.0f, -30.0f);
+        float ceiling = std::clamp(std::ceil(peak + 6), floor + 30, 0.0f);
+        setSignalRange(floor, ceiling, true);
     }
 
     void WaterFall::setCenterFrequency(double freq) {
@@ -1323,6 +1535,8 @@ namespace ImGui {
             rawFFTs = (float*)malloc(rawFFTSize * wfSize * sizeof(float));
         }
         fftLines = 0;
+        markerSpectrum.clear();
+        markers.clear();
         memset(rawFFTs, 0, rawFFTSize * waterfallHeight * sizeof(float));
         updateWaterfallFb();
     }
@@ -1345,6 +1559,7 @@ namespace ImGui {
     }
 
     void WaterFall::setFFTSmoothing(bool enabled) {
+        std::lock_guard<std::recursive_mutex> fftLock(latestFFTMtx);
         std::lock_guard<std::mutex> lck(smoothingBufMtx);
         fftSmoothing = enabled;
 
@@ -1360,7 +1575,6 @@ namespace ImGui {
         // Allocate and copy existing FFT into it
         smoothingBuf = new float[dataWidth];
         if (latestFFT) {
-            std::lock_guard<std::recursive_mutex> lck2(latestFFTMtx);
             memcpy(smoothingBuf, latestFFT, dataWidth * sizeof(float));
         }
         else {
@@ -1535,13 +1749,26 @@ namespace ImGui {
     }
 
     void WaterfallVFO::draw(ImGuiWindow* window, bool selected) {
+        const float s = style::uiScale;
+        const ImU32 marker = GetColorU32(selected ? ImGuiCol_PlotLinesHovered : ImGuiCol_PlotHistogram);
         window->DrawList->AddRectFilled(rectMin, rectMax, color);
+        if (rectMax.x - rectMin.x >= 10 * s) {
+            const ImU32 edge = GetColorU32(ImGuiCol_Text, selected ? 0.35f : 0.18f);
+            if (!leftClamped) { window->DrawList->AddLine(rectMin, ImVec2(rectMin.x, rectMax.y), edge, s); }
+            if (!rightClamped) { window->DrawList->AddLine(ImVec2(rectMax.x, rectMin.y), rectMax, edge, s); }
+        }
         if (lineVisible) {
-            window->DrawList->AddLine(lineMin, lineMax, selected ? IM_COL32(255, 0, 0, 255) : IM_COL32(255, 255, 0, 255), style::uiScale);
+            window->DrawList->AddLine(lineMin, lineMax, marker, selected ? 1.5f * s : s);
+            if (selected) {
+                // Anchor the selection to the ruler rather than a band or decoder label.
+                window->DrawList->AddTriangleFilled(ImVec2(lineMax.x, lineMax.y + 1),
+                                                    ImVec2(lineMax.x + 5 * s, lineMax.y + 1 + 6 * s),
+                                                    ImVec2(lineMax.x - 5 * s, lineMax.y + 1 + 6 * s), marker);
+            }
         }
 
         if (notchVisible) {
-            window->DrawList->AddRectFilled(notchMin, notchMax, IM_COL32(255, 0, 0, 127));
+            window->DrawList->AddRectFilled(notchMin, notchMax, GetColorU32(ImGuiCol_PlotLinesHovered, 0.5f));
         }
 
         if (!gui::mainWindow.lockWaterfallControls && !gui::waterfall.inputHandled) {
@@ -1563,22 +1790,23 @@ namespace ImGui {
     };
 
     void WaterFall::showWaterfall() {
-        buf_mtx.lock();
-        if (rawFFTs == NULL) {
-            flog::error("Null rawFFT");
-        }
+        std::lock_guard<std::recursive_mutex> lck(buf_mtx);
+        if (waterfallVisible) { return; }
         waterfallVisible = true;
         onResize();
-        memset(rawFFTs, 0, waterfallHeight * rawFFTSize * sizeof(float));
-        updateWaterfallFb();
-        buf_mtx.unlock();
     }
 
     void WaterFall::hideWaterfall() {
-        buf_mtx.lock();
+        std::lock_guard<std::recursive_mutex> lck(buf_mtx);
+        if (!waterfallVisible) { return; }
+        // Spectrum-only mode writes to the first row instead of the history ring.
+        if (rawFFTs && fftLines && currentFFTLine) {
+            std::copy_n(rawFFTs + currentFFTLine * rawFFTSize, rawFFTSize, rawFFTs);
+        }
+        currentFFTLine = 0;
+        fftLines = std::min(fftLines, 1);
         waterfallVisible = false;
         onResize();
-        buf_mtx.unlock();
     }
 
     void WaterFall::setFFTHeight(int height) {

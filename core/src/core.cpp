@@ -117,7 +117,7 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["bandPlanDetail"] = 2;
     defConfig["bandPlanClickTune"] = true;
     defConfig["centerTuning"] = false;
-    defConfig["colorMap"] = "Classic";
+    defConfig["colorMap"] = "Midnight";
     defConfig["fftHold"] = false;
     defConfig["fftHoldSpeed"] = 60;
     defConfig["fftSmoothing"] = false;
@@ -145,24 +145,24 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["menuElements"][1]["open"] = true;
 
     defConfig["menuElements"][2]["name"] = "Recorder";
-    defConfig["menuElements"][2]["open"] = true;
+    defConfig["menuElements"][2]["open"] = false;
 
     defConfig["menuElements"][3]["name"] = "Sinks";
-    defConfig["menuElements"][3]["open"] = true;
+    defConfig["menuElements"][3]["open"] = false;
 
     defConfig["menuElements"][4]["name"] = "Frequency Manager";
-    defConfig["menuElements"][4]["open"] = true;
+    defConfig["menuElements"][4]["open"] = false;
 
     defConfig["menuElements"][5]["name"] = "VFO Color";
-    defConfig["menuElements"][5]["open"] = true;
+    defConfig["menuElements"][5]["open"] = false;
 
     defConfig["menuElements"][6]["name"] = "Band Plan";
-    defConfig["menuElements"][6]["open"] = true;
+    defConfig["menuElements"][6]["open"] = false;
 
     defConfig["menuElements"][7]["name"] = "Display";
     defConfig["menuElements"][7]["open"] = true;
 
-    defConfig["menuWidth"] = 300;
+    defConfig["menuWidth"] = 324;
     defConfig["min"] = -120.0;
 
     // Module instances
@@ -278,6 +278,7 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["manualOffset"] = 0.0;
     defConfig["showMenu"] = true;
     defConfig["showWaterfall"] = true;
+    defConfig["showSignalMarkers"] = true;
     defConfig["source"] = "";
     defConfig["decimation"] = 1;
     defConfig["iqCorrection"] = false;

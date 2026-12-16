@@ -267,7 +267,11 @@ private:
     }
 
     void drawMessageWindow() {
-        ImGui::SetNextWindowSize(ImVec2(900, 350), ImGuiCond_FirstUseEver);
+        const auto* vp = ImGui::GetMainViewport();
+        const float w = (std::min)(900.0f, vp->WorkSize.x - 24);
+        const float h = (std::min)(350.0f, vp->WorkSize.y * 0.38f);
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - w - 12, vp->WorkPos.y + vp->WorkSize.y - h - 72), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(w,h), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowBgAlpha(1.0f);
         bool open = true;
         if (!ImGui::Begin(CONCAT("ACARS Messages##", name), &open)) {

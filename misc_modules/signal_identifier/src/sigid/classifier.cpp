@@ -531,6 +531,22 @@ namespace sigid {
     Classification classify(Features& f, double fHz) {
         std::string rulesLabel;
         Classification c = classifyDecided(f, fHz, rulesLabel);
+        // A constant envelope or a model prediction alone cannot distinguish
+        // analogue speech from quiet carriers, telemetry or filtered noise.
+        if (c.label == "NFM voice") {
+            const bool plausible = f.snrDb >= 8 && f.bandwidthHz >= 4000 && f.bandwidthHz <= 30000 &&
+                f.envelopeCv < 0.36f && f.fmDeviationHz >= 120 && f.fmDeviationHz <= 5000 &&
+                f.voiceBandShare >= 0.50f && f.dominantToneShare < 0.45f && f.audioContent.empty() &&
+                f.symbolRate == 0 && f.syncProtocol.empty();
+            if (!plausible || inMHz(fHz, 87.5, 108.0)) {
+                c = make("Unconfirmed FM", fmtBw(f.bandwidthHz), 0.3f);
+                c.unsure = inMHz(fHz, 87.5, 108.0) ?
+                    "Possible part of a broadcast station. Check the full station in WFM." :
+                    "Insufficient voice-band audio, weak signal or possible data.";
+                return c;
+            }
+            c.details += ", speech-like audio (estimated)";
+        }
         if (c.confidence < 0.6f) { c.unsure = unsureText(c, f, rulesLabel); }
         return c;
     }

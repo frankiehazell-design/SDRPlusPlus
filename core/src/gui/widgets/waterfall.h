@@ -122,8 +122,15 @@ namespace ImGui {
         void setOffset(double zoomOffset);
 
         void autoRange();
+        void setSignalRange(float floor, float ceiling, bool refresh = false);
+        bool hasSpectrum();
 
         void selectFirstVFO();
+        void selectVFO(const std::string& name);
+        void addVFO(const std::string& name, WaterfallVFO* vfo);
+        void removeVFO(const std::string& name);
+
+        bool showSignalMarkers = true;
 
         void showWaterfall();
         void hideWaterfall();
@@ -231,15 +238,30 @@ namespace ImGui {
     private:
         void drawWaterfall();
         void drawFFT();
+        void drawScales();
+        void drawSignalMarkers();
         void drawVFOs();
         void drawBandPlan();
         void processInputs();
         void onPositionChange();
         void onResize();
+        int clampSplitHeight(int height) const;
         void updateWaterfallFb();
         void updateWaterfallTexture();
         void updateAllVFOs(bool checkRedrawRequired = false);
         bool calculateVFOSignalInfo(float* fftLine, WaterfallVFO* vfo, float& strength, float& snr);
+
+        struct SignalMarker {
+            double frequency;
+            double width;
+            float level;
+        };
+        std::vector<SignalMarker> markers;
+        std::vector<float> markerSpectrum;
+        double markerLow = 0, markerSpan = 0, markerTime = 0;
+        double traceOffset = 0, traceSpan = 0;
+        SignalMarker popupSignal{};
+        uint64_t fftGeneration = 0, markerGeneration = 0;
 
         bool waterfallUpdate = false;
 
@@ -268,7 +290,7 @@ namespace ImGui {
 
         int dataWidth;           // Width of the FFT and waterfall
         int fftHeight;           // Height of the fft graph
-        int waterfallHeight = 0; // Height of the waterfall
+        int waterfallHeight = 1; // Keep one row available if streaming begins before the first layout.
 
         double viewBandwidth;
         double viewOffset;

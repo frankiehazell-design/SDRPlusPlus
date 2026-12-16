@@ -36,8 +36,30 @@ namespace sigid {
         // Heavy work happens without holding the lock
         DetectorConfig dc = c.detector;
         if (std::abs(centerFreqHz - 1090e6) < fs / 2 + 2e6) { dc.rejectImpulses = false; }   // ADS-B replies are broadband pulses
+        // Speech pauses can leave just a small patch above the RF noise
+        // floor. Admit weaker candidates only for a separate pilot test.
+        const float threshold = dc.thresholdDb;
+        const bool broadcast = centerFreqHz + fs/2 >= 87.5e6 && centerFreqHz - fs/2 <= 108e6;
+        if (broadcast) { dc.thresholdDb = std::min(6.0f, threshold); }
         auto dets = detectSignals(x, len, fs, dc);
         std::sort(dets.begin(), dets.end(), [](const Detection& a, const Detection& b) { return a.snrDb > b.snrDb; });
+        std::vector<double> pilots;
+        if (broadcast) {
+            int probes = 0;
+            for (const auto& d : dets) {
+                const double freq = centerFreqHz + d.offsetHz;
+                if (freq < 87.5e6 || freq > 108e6 || d.bandwidthHz < 4000 || d.bandwidthHz > 250000 ||
+                    d.snrDb < 4 || d.peakDb < threshold - 4) { continue; }
+                if (std::any_of(pilots.begin(), pilots.end(), [&](double p) { return std::abs(p-d.offsetHz) < 75000; })) { continue; }
+                if (++probes > 4) { break; }
+                if (broadcastPilot(x, len, fs, d.offsetHz)) { pilots.push_back(d.offsetHz); }
+            }
+            dets.erase(std::remove_if(dets.begin(), dets.end(), [&](const Detection& d) {
+                if (std::find(pilots.begin(),pilots.end(),d.offsetHz) != pilots.end()) { return false; }
+                return d.peakDb < threshold || std::any_of(pilots.begin(), pilots.end(),
+                    [&](double p) { return std::abs(p-d.offsetHz) < 75000; });
+            }),dets.end());
+        }
 
         struct Result {
             double freq;
@@ -66,7 +88,7 @@ namespace sigid {
         for (size_t i = 0; i < dets.size() && pairTries < MAX_PAIR_TRIES; i++) {
             for (size_t j = i + 1; j < dets.size() && !used[i] && pairTries < MAX_PAIR_TRIES; j++) {
                 const Detection &a = dets[i], &b = dets[j];
-                if (used[j] || a.bandwidthHz > 4000.0 || b.bandwidthHz > 4000.0) { continue; }
+                if (used[j] || a.bandwidthHz >= 4000.0 || b.bandwidthHz >= 4000.0) { continue; }
                 double sep = std::abs(a.offsetHz - b.offsetHz);
                 if (sep < 2500.0 || sep > 12500.0 || std::abs(a.snrDb - b.snrDb) > 4.0f) { continue; }
                 pairTries++;
@@ -103,7 +125,12 @@ namespace sigid {
             r.analysed = false;
             r.feat.bandwidthHz = d.bandwidthHz;
             r.feat.snrDb = d.snrDb;
-            if (d.bandwidthHz > c.maxChannelBandwidthHz) {
+            if (std::find(pilots.begin(), pilots.end(), d.offsetHz) != pilots.end()) {
+                r.feat.stereoPilot = true;
+                r.analysed = true;
+                r.cls = { "WFM broadcast (stereo)", "19 kHz pilot detected in wideband FM", "radio:WFM", 0.95f, "" };
+            }
+            else if (d.bandwidthHz > c.maxChannelBandwidthHz) {
                 r.cls = classify(r.feat, r.freq);
             }
             else if (analysed < c.maxAnalyzedPerPass) {
@@ -205,6 +232,8 @@ namespace sigid {
             // Agreement across passes raises confidence, disagreement lowers it
             s.cls.confidence = t.votes[bi].first.confidence * (0.5f + 0.5f * t.votes[bi].second / total);
         }
+        // A previous talk spurt must not turn current hiss or data into voice.
+        if (s.cls.label == "NFM voice" && cls.label != "NFM voice") { s.cls = cls; }
         // Most passes catch a short burst cut by the window edge, so whole bursts shorter than any POCSAG transmission
         // (0.47 s at least) say this is not a pager, unless at least as many passes saw it on for the whole window:
         // then the short "burst" was a fade in a long transmission

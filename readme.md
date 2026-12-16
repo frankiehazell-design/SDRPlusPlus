@@ -19,6 +19,24 @@ SDR++ is a cross-platform and open source SDR software with the aim of being blo
 * Full waterfall update when possible. Makes browsing signals easier and more pleasant
 * Modular design (easily write your own plugins)
 
+## Receiver controls
+
+Choose an input under **Radio → Source**, then press **Start**. Use **Ctrl+F** to find any panel, **Ctrl+L** to enter a frequency, and **F1** for the quick guide.
+
+**Signals** marks peaks with red boxes. Right-click a box and choose **Tune to emitter**. The radio tunes to the estimated center and **Signal details** shows the measured width, strength and identification results. When the Signal Identifier module finds a confident match, SDR++ configures a supported radio mode or tunes a dedicated decoder. Use the decoder panel to see its output and any first-use notices. A decoder started automatically is released when you choose another emitter or range. Decoders you enabled yourself stay on.
+
+Noise, fading and overlapping signals can shift the estimate. If the match is uncertain, inspect the suggested settings before applying them. Choose **Tune frequency only** to keep the current mode and bandwidth.
+
+Use **Ranges** or **Ctrl+G** to browse the selected band plan by interest, starting with amateur radio. Select a band to jump to its midpoint. The visible width is limited by the receiver's input span. A recording can only show frequencies it contains. To save a custom range, enter a name and two frequencies in MHz or click **Use current view**, then **Save range**. Find it under **Saved ranges**.
+
+Press **Scan** or **F6** to sweep the selected range. With no range selected, the scanner uses the current spectrum view. It starts reception if needed and checks two captures before tuning. **Hold** stays on a signal, **Resume** restarts the timer and **Next** skips ahead. **Stop scan** leaves reception running. The radio is quiet between hits and while a digital decoder is selected during scanning.
+
+In **Signal details → Scan settings**, change the eight-second listening time or the minimum signal-to-noise ratio. By default, **Include weak stereo FM** lets Scan tune a broadcast station between 87.5 and 108 MHz down to 4 dB SNR when both captures show a 19 kHz stereo pilot. Clear the checkbox to apply your usual minimum to these stations too.
+
+An NFM voice label means the demodulated audio has speech-like characteristics. It cannot guarantee intelligible speech. If you hear hiss near a broadcast FM station, inspect the full station with **Try wideband FM**. A narrow peak can be part of a much wider signal.
+
+Use **Auto** to adjust the spectrum levels, **Fit** to restore the full span, and **Home** to toggle waterfall history. On smaller screens, signal markers are also available under **Display → Mark signal peaks**.
+
 # Installing
 
 ## Nightly Builds

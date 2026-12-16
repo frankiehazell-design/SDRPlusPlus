@@ -1,4 +1,8 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <gui/main_window.h>
+#include <gui/receiver_actions.h>
 #include <gui/gui.h>
 #include "imgui.h"
 #include <stdio.h>
@@ -32,8 +36,6 @@ void MainWindow::init() {
     LoadingScreen::show("Initializing UI");
     gui::waterfall.init();
     gui::waterfall.setRawFFTSize(fftSize);
-
-    credits::init();
 
     core::configManager.acquire();
     json menuElements = core::configManager.conf["menuElements"];
@@ -77,6 +79,7 @@ void MainWindow::init() {
     gui::menu.registerEntry("Theme", thememenu::draw, NULL);
     gui::menu.registerEntry("VFO Color", vfo_color_menu::draw, NULL);
     gui::menu.registerEntry("Module Manager", module_manager_menu::draw, NULL);
+    gui::menu.registerEntry("Signal details", receiver::drawDetails);
 
     gui::freqSelect.init();
 
@@ -161,8 +164,6 @@ void MainWindow::init() {
         flog::warn("Color map directory {0} does not exist, not loading modules from directory", modulesDir);
     }
 
-    gui::waterfall.updatePalletteFromArray(colormaps::maps["Turbo"].map, colormaps::maps["Turbo"].entryCount);
-
     sourcemenu::init();
     sinkmenu::init();
     bandplanmenu::init();
@@ -176,17 +177,14 @@ void MainWindow::init() {
     // Update UI settings
     LoadingScreen::show("Loading configuration");
     core::configManager.acquire();
-    fftMin = core::configManager.conf["min"];
-    fftMax = core::configManager.conf["max"];
-    gui::waterfall.setFFTMin(fftMin);
-    gui::waterfall.setWaterfallMin(fftMin);
-    gui::waterfall.setFFTMax(fftMax);
-    gui::waterfall.setWaterfallMax(fftMax);
+    fftMin = std::clamp<float>(core::configManager.conf["min"], -160, -10);
+    fftMax = std::clamp<float>(core::configManager.conf["max"], fftMin + 10, 0);
+    gui::waterfall.setSignalRange(fftMin, fftMax);
+    gui::waterfall.showSignalMarkers = core::configManager.conf.value("showSignalMarkers", true);
 
     double frequency = core::configManager.conf["frequency"];
 
     showMenu = core::configManager.conf["showMenu"];
-    startedWithMenuClosed = !showMenu;
 
     gui::freqSelect.setFrequency(frequency);
     gui::freqSelect.frequencyChanged = false;
@@ -258,18 +256,25 @@ void MainWindow::vfoAddedHandler(VFOManager::VFO* vfo, void* ctx) {
 }
 
 void MainWindow::draw() {
-    ImGui::Begin("Main", NULL, WINDOW_FLAGS);
-    ImVec4 textCol = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    receiver::update();
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::Begin("Main", nullptr, WINDOW_FLAGS | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+    const float s = style::uiScale;
+    const ImVec2 size = ImGui::GetWindowSize();
+    const bool shortcuts = !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+    lockWaterfallControls = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
 
-    ImGui::WaterfallVFO* vfo = NULL;
-    if (gui::waterfall.selectedVFO != "") {
-        vfo = gui::waterfall.vfos[gui::waterfall.selectedVFO];
-    }
+    auto selectedChannel = []() -> ImGui::WaterfallVFO* {
+        auto it = gui::waterfall.vfos.find(gui::waterfall.selectedVFO);
+        return it == gui::waterfall.vfos.end() ? nullptr : it->second;
+    };
+    auto vfo = selectedChannel();
 
     // Handle VFO movement
     if (vfo != NULL) {
         if (vfo->centerOffsetChanged) {
-            if (tuningMode == tuner::TUNER_MODE_CENTER) {
+            if (tuningMode == tuner::TUNER_MODE_CENTER && !receiver::scanActive() && !gui::waterfall.centerFrequencyLocked) {
                 tuner::tune(tuner::TUNER_MODE_CENTER, gui::waterfall.selectedVFO, gui::waterfall.getCenterFrequency() + vfo->generalOffset);
             }
             gui::freqSelect.setFrequency(gui::waterfall.getCenterFrequency() + vfo->generalOffset);
@@ -329,227 +334,67 @@ void MainWindow::draw() {
         core::configManager.release(true);
     }
 
-    // To Bar
-    // ImGui::BeginChild("TopBarChild", ImVec2(0, 49.0f * style::uiScale), false, ImGuiWindowFlags_HorizontalScrollbar);
-    ImVec2 btnSize(30 * style::uiScale, 30 * style::uiScale);
-    ImGui::PushID(ImGui::GetID("sdrpp_menu_btn"));
-    if (ImGui::ImageButton(icons::MENU, btnSize, ImVec2(0, 0), ImVec2(1, 1), 5, ImVec4(0, 0, 0, 0), textCol) || ImGui::IsKeyPressed(ImGuiKey_Menu, false)) {
-        showMenu = !showMenu;
-        core::configManager.acquire();
-        core::configManager.conf["showMenu"] = showMenu;
-        core::configManager.release(true);
+    const float barHeight = (size.x < 780*s ? 100 : 66)*s;
+    const bool shortWindow = size.y - barHeight < 204*s;
+    const float spectrumTop = barHeight + (shortWindow ? 0 : 44*s);
+    const float bottom = size.y - (size.y - barHeight >= 158*s ? 58*s : 0);
+    if (shortcuts) { displaymenu::checkKeybinds(); }
+    if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false) && !lockWaterfallControls) {
+        setMenuVisible(true);
     }
-    ImGui::PopID();
+    drawReceiverBar(shortcuts, barHeight);
+    drawDialogs();
 
-    ImGui::SameLine();
-
-    bool tmpPlaySate = playing;
-    if (playButtonLocked && !tmpPlaySate) { style::beginDisabled(); }
-    if (playing) {
-        ImGui::PushID(ImGui::GetID("sdrpp_stop_btn"));
-        if (ImGui::ImageButton(icons::STOP, btnSize, ImVec2(0, 0), ImVec2(1, 1), 5, ImVec4(0, 0, 0, 0), textCol) || ImGui::IsKeyPressed(ImGuiKey_End, false)) {
-            setPlayState(false);
-        }
-        ImGui::PopID();
-    }
-    else { // TODO: Might need to check if there even is a device
-        ImGui::PushID(ImGui::GetID("sdrpp_play_btn"));
-        if (ImGui::ImageButton(icons::PLAY, btnSize, ImVec2(0, 0), ImVec2(1, 1), 5, ImVec4(0, 0, 0, 0), textCol) || ImGui::IsKeyPressed(ImGuiKey_End, false)) {
-            setPlayState(true);
-        }
-        ImGui::PopID();
-    }
-    if (playButtonLocked && !tmpPlaySate) { style::endDisabled(); }
-
-    // Handle auto-start
-    if (autostart) {
-        autostart = false;
-        setPlayState(true);
-    }
-
-    ImGui::SameLine();
-    float origY = ImGui::GetCursorPosY();
-
-    sigpath::sinkManager.showVolumeSlider(gui::waterfall.selectedVFO, "##_sdrpp_main_volume_", 248 * style::uiScale, btnSize.x, 5, true);
-
-    ImGui::SameLine();
-
-    ImGui::SetCursorPosY(origY);
-    gui::freqSelect.draw();
-
-    ImGui::SameLine();
-
-    ImGui::SetCursorPosY(origY);
-    if (tuningMode == tuner::TUNER_MODE_CENTER) {
-        ImGui::PushID(ImGui::GetID("sdrpp_ena_st_btn"));
-        if (ImGui::ImageButton(icons::CENTER_TUNING, btnSize, ImVec2(0, 0), ImVec2(1, 1), 5, ImVec4(0, 0, 0, 0), textCol)) {
-            tuningMode = tuner::TUNER_MODE_NORMAL;
-            gui::waterfall.VFOMoveSingleClick = false;
-            core::configManager.acquire();
-            core::configManager.conf["centerTuning"] = false;
-            core::configManager.release(true);
-        }
-        ImGui::PopID();
-    }
-    else { // TODO: Might need to check if there even is a device
-        ImGui::PushID(ImGui::GetID("sdrpp_dis_st_btn"));
-        if (ImGui::ImageButton(icons::NORMAL_TUNING, btnSize, ImVec2(0, 0), ImVec2(1, 1), 5, ImVec4(0, 0, 0, 0), textCol)) {
-            tuningMode = tuner::TUNER_MODE_CENTER;
-            gui::waterfall.VFOMoveSingleClick = true;
-            tuner::tune(tuner::TUNER_MODE_CENTER, gui::waterfall.selectedVFO, gui::freqSelect.frequency);
-            core::configManager.acquire();
-            core::configManager.conf["centerTuning"] = true;
-            core::configManager.release(true);
-        }
-        ImGui::PopID();
-    }
-
-    ImGui::SameLine();
-
-    int snrOffset = 87.0f * style::uiScale;
-    int snrWidth = std::clamp<int>(ImGui::GetWindowSize().x - ImGui::GetCursorPosX() - snrOffset, 100.0f * style::uiScale, 300.0f * style::uiScale);
-    int snrPos = std::max<int>(ImGui::GetWindowSize().x - (snrWidth + snrOffset), ImGui::GetCursorPosX());
-
-    ImGui::SetCursorPosX(snrPos);
-    ImGui::SetCursorPosY(origY + (5.0f * style::uiScale));
-    ImGui::SetNextItemWidth(snrWidth);
-    ImGui::SNRMeter((vfo != NULL) ? gui::waterfall.selectedVFOSNR : 0);
-
-    // Note: this is what makes the vertical size correct, needs to be fixed
-    ImGui::SameLine();
-
-    // ImGui::EndChild();
-
-    // Logo button
-    ImGui::SetCursorPosX(ImGui::GetWindowSize().x - (48 * style::uiScale));
-    ImGui::SetCursorPosY(10.0f * style::uiScale);
-    if (ImGui::ImageButton(icons::LOGO, ImVec2(32 * style::uiScale, 32 * style::uiScale), ImVec2(0, 0), ImVec2(1, 1), 0)) {
-        showCredits = true;
-    }
-    if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-        showCredits = false;
-    }
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-        showCredits = false;
-    }
-
-    // Reset waterfall lock
-    lockWaterfallControls = showCredits;
-
-    // Handle menu resize
-    ImVec2 winSize = ImGui::GetWindowSize();
-    ImVec2 mousePos = ImGui::GetMousePos();
-    if (!lockWaterfallControls && showMenu) {
-        float curY = ImGui::GetCursorPosY();
-        bool click = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-        bool down = ImGui::IsMouseDown(ImGuiMouseButton_Left);
-        if (grabbingMenu) {
-            newWidth = mousePos.x;
-            newWidth = std::clamp<float>(newWidth, 250, winSize.x - 250);
-            ImGui::GetForegroundDrawList()->AddLine(ImVec2(newWidth, curY), ImVec2(newWidth, winSize.y - 10), ImGui::GetColorU32(ImGuiCol_SeparatorActive));
-        }
-        if (mousePos.x >= newWidth - (2.0f * style::uiScale) && mousePos.x <= newWidth + (2.0f * style::uiScale) && mousePos.y > curY) {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-            if (click) {
-                grabbingMenu = true;
+    // On phone-sized windows show one full-width pane at a time.
+    const bool singlePane = size.x < 555*s;
+    const float minWidth = 276*s;
+    const float maxWidth = std::max(minWidth, size.x - 276*s);
+    const float panelWidth = singlePane ? size.x : std::clamp((float)menuWidth, minWidth, maxWidth);
+    const float left = showMenu ? panelWidth : 0;
+    if (showMenu && bottom > barHeight) {
+        drawSidePanel(barHeight, panelWidth, bottom - barHeight);
+        if (!singlePane) {
+            const ImVec2 mouse = ImGui::GetMousePos();
+            const bool onEdge = std::abs(mouse.x - panelWidth) < 4*s && mouse.y > barHeight && mouse.y < bottom;
+            if (grabbingMenu || (onEdge && !lockWaterfallControls)) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) { grabbingMenu = true; }
+                if (grabbingMenu) {
+                    newWidth = (int)std::clamp(mouse.x, minWidth, maxWidth);
+                    ImGui::GetForegroundDrawList()->AddLine(ImVec2(newWidth, barHeight), ImVec2(newWidth, bottom),
+                                                             ImGui::GetColorU32(ImGuiCol_SeparatorActive), 2*s);
+                    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                        grabbingMenu = false;
+                        menuWidth = newWidth;
+                        core::configManager.acquire();
+                        core::configManager.conf["menuWidth"] = menuWidth;
+                        core::configManager.release(true);
+                    }
+                }
             }
         }
-        else {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Arrow);
-        }
-        if (!down && grabbingMenu) {
-            grabbingMenu = false;
-            menuWidth = newWidth;
-            core::configManager.acquire();
-            core::configManager.conf["menuWidth"] = menuWidth;
-            core::configManager.release(true);
-        }
     }
 
-    // Process menu keybinds
-    displaymenu::checkKeybinds();
-
-    // Left Column
-    if (showMenu) {
-        ImGui::Columns(3, "WindowColumns", false);
-        ImGui::SetColumnWidth(0, menuWidth);
-        ImGui::SetColumnWidth(1, std::max<int>(winSize.x - menuWidth - (60.0f * style::uiScale), 100.0f * style::uiScale));
-        ImGui::SetColumnWidth(2, 60.0f * style::uiScale);
-        ImGui::BeginChild("Left Column");
-
-        if (gui::menu.draw(firstMenuRender)) {
-            core::configManager.acquire();
-            json arr = json::array();
-            for (int i = 0; i < gui::menu.order.size(); i++) {
-                arr[i]["name"] = gui::menu.order[i].name;
-                arr[i]["open"] = gui::menu.order[i].open;
-            }
-            core::configManager.conf["menuElements"] = arr;
-
-            // Update enabled and disabled modules
-            for (auto [_name, inst] : core::moduleManager.instances) {
-                if (!core::configManager.conf["moduleInstances"].contains(_name)) { continue; }
-                core::configManager.conf["moduleInstances"][_name]["enabled"] = inst.instance->isEnabled();
-            }
-
-            core::configManager.release(true);
-        }
-        if (startedWithMenuClosed) {
-            startedWithMenuClosed = false;
-        }
-        else {
-            firstMenuRender = false;
-        }
-
-        if (ImGui::CollapsingHeader("Debug")) {
-            ImGui::Text("Frame time: %.3f ms/frame", ImGui::GetIO().DeltaTime * 1000.0f);
-            ImGui::Text("Framerate: %.1f FPS", ImGui::GetIO().Framerate);
-            ImGui::Text("Center Frequency: %.0f Hz", gui::waterfall.getCenterFrequency());
-            ImGui::Text("Source name: %s", sourceName.c_str());
-            ImGui::Checkbox("Show demo window", &demoWindow);
-            ImGui::Text("ImGui version: %s", ImGui::GetVersion());
-
-            // ImGui::Checkbox("Bypass buffering", &sigpath::iqFrontEnd.inputBuffer.bypass);
-
-            // ImGui::Text("Buffering: %d", (sigpath::iqFrontEnd.inputBuffer.writeCur - sigpath::iqFrontEnd.inputBuffer.readCur + 32) % 32);
-
-            if (ImGui::Button("Test Bug")) {
-                flog::error("Will this make the software crash?");
-            }
-
-            if (ImGui::Button("Testing something")) {
-                gui::menu.order[0].open = true;
-                firstMenuRender = true;
-            }
-
-            ImGui::Checkbox("WF Single Click", &gui::waterfall.VFOMoveSingleClick);
-            ImGui::Checkbox("Lock Menu Order", &gui::menu.locked);
-
-            ImGui::Spacing();
-        }
-
+    if (left < size.x && bottom > spectrumTop) {
+        if (!shortWindow) { drawSpectrumBar(left, barHeight, size.x - left); }
+        if (bottom < size.y) { drawViewControls(left, bottom, size.x - left); }
+        lockWaterfallControls |= grabbingMenu || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+        ImGui::SetCursorPos(ImVec2(left, spectrumTop));
+        ImGui::BeginChild("Waterfall", ImVec2(size.x - left, bottom - spectrumTop), false,
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        gui::waterfall.draw();
         ImGui::EndChild();
-    }
-    else {
-        // When hiding the menu bar
-        ImGui::Columns(3, "WindowColumns", false);
-        ImGui::SetColumnWidth(0, 8 * style::uiScale);
-        ImGui::SetColumnWidth(1, winSize.x - ((8 + 60) * style::uiScale));
-        ImGui::SetColumnWidth(2, 60.0f * style::uiScale);
+
+        // Changing a module or selecting a channel can replace the VFO during this frame.
+        vfo = selectedChannel();
+        handleTuningInput(vfo);
     }
 
-    // Right Column
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
-    ImGui::NextColumn();
-    ImGui::PopStyleVar();
+    ImGui::End();
+}
 
-    ImGui::BeginChild("Waterfall");
-
-    gui::waterfall.draw();
-
-    ImGui::EndChild();
-
-    if (!lockWaterfallControls) {
+void MainWindow::handleTuningInput(ImGui::WaterfallVFO* vfo) {
+    if (!lockWaterfallControls && !ImGui::GetIO().WantTextInput) {
         // Handle arrow keys
         if (vfo != NULL && (gui::waterfall.mouseInFFT || gui::waterfall.mouseInWaterfall)) {
             bool freqChanged = false;
@@ -609,68 +454,57 @@ void MainWindow::draw() {
         }
     }
 
-    ImGui::NextColumn();
-    ImGui::BeginChild("WaterfallControls");
+}
 
-    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - (ImGui::CalcTextSize("Zoom").x / 2.0));
-    ImGui::TextUnformatted("Zoom");
-    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - 10 * style::uiScale);
-    ImVec2 wfSliderSize(20.0 * style::uiScale, 150.0 * style::uiScale);
-    if (ImGui::VSliderFloat("##_7_", wfSliderSize, &bw, 1.0, 0.0, "")) {
-        double factor = (double)bw * (double)bw;
-
-        // Map 0.0 -> 1.0 to 1000.0 -> bandwidth
-        double wfBw = gui::waterfall.getBandwidth();
-        double delta = wfBw - 1000.0;
-        double finalBw = std::min<double>(1000.0 + (factor * delta), wfBw);
-
-        gui::waterfall.setViewBandwidth(finalBw);
-        if (vfo != NULL) {
-            gui::waterfall.setViewOffset(vfo->centerOffset); // center vfo on screen
+void MainWindow::drawSidePanel(float top, float width, float height) {
+    const float s = style::uiScale;
+    ImGui::SetCursorPos(ImVec2(0, top));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_WindowBg));
+    ImGui::BeginChild("Panels", ImVec2(width, height), false,
+                      ImGuiWindowFlags_AlwaysUseWindowPadding | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleColor();
+    if (gui::menu.draw(firstMenuRender)) {
+        core::configManager.acquire();
+        auto& config = core::configManager.conf;
+        json panels = json::array();
+        for (const auto& opt : gui::menu.order) {
+            panels.push_back({ { "name", opt.name }, { "open", opt.open } });
         }
-    }
-
-    ImGui::NewLine();
-
-    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - (ImGui::CalcTextSize("Max").x / 2.0));
-    ImGui::TextUnformatted("Max");
-    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - 10 * style::uiScale);
-    if (ImGui::VSliderFloat("##_8_", wfSliderSize, &fftMax, 0.0, -160.0f, "")) {
-        fftMax = std::max<float>(fftMax, fftMin + 10);
-        core::configManager.acquire();
-        core::configManager.conf["max"] = fftMax;
+        config["menuElements"] = panels;
+        for (const auto& [name, inst] : core::moduleManager.instances) {
+            if (config["moduleInstances"].contains(name) && !receiver::temporaryDecoder(name)) {
+                config["moduleInstances"][name]["enabled"] = inst.instance->isEnabled();
+            }
+        }
         core::configManager.release(true);
     }
-
-    ImGui::NewLine();
-
-    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - (ImGui::CalcTextSize("Min").x / 2.0));
-    ImGui::TextUnformatted("Min");
-    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - 10 * style::uiScale);
-    ImGui::SetItemUsingMouseWheel();
-    if (ImGui::VSliderFloat("##_9_", wfSliderSize, &fftMin, 0.0, -160.0f, "")) {
-        fftMin = std::min<float>(fftMax - 10, fftMin);
-        core::configManager.acquire();
-        core::configManager.conf["min"] = fftMin;
-        core::configManager.release(true);
-    }
-
+    firstMenuRender = false;
     ImGui::EndChild();
 
-    gui::waterfall.setFFTMin(fftMin);
-    gui::waterfall.setFFTMax(fftMax);
-    gui::waterfall.setWaterfallMin(fftMin);
-    gui::waterfall.setWaterfallMax(fftMax);
-
-    ImGui::End();
-
-    if (showCredits) {
-        credits::show();
+    float bottom = top + height;
+    if (bottom >= ImGui::GetWindowHeight()) { return; }
+    ImGui::SetCursorPos(ImVec2(0, bottom));
+    if (ImGui::InvisibleButton("##sourceStatus", ImVec2(width, 58*s))) { openPanel("Source"); }
+    auto draw = ImGui::GetWindowDrawList();
+    bool hovered = ImGui::IsItemHovered();
+    if (hovered) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        ImGui::SetTooltip("Open source settings");
     }
-
-    if (demoWindow) {
-        ImGui::ShowDemoWindow();
-    }
+    draw->AddRectFilled(ImVec2(0, bottom), ImVec2(width, bottom + 58*s),
+                        ImGui::GetColorU32(hovered ? ImGuiCol_ButtonHovered : ImGuiCol_MenuBarBg));
+    draw->AddLine(ImVec2(0, bottom), ImVec2(width, bottom), ImGui::GetColorU32(ImGuiCol_Separator));
+    draw->AddLine(ImVec2(width-1, top), ImVec2(width-1, bottom + 58*s), ImGui::GetColorU32(ImGuiCol_Separator));
+    ImU32 muted = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    ImU32 dot = playing ? ImGui::GetColorU32(ImGuiCol_PlotHistogram) : muted;
+    draw->AddCircleFilled(ImVec2(19*s, bottom + 29*s), 4*s, dot);
+    draw->AddText(ImVec2(32*s, bottom + 21*s), dot, playing ? "Running" : "Stopped");
+    const char* source = sourcemenu::selectedSource.empty() ? "Choose input" : sourcemenu::selectedSource.c_str();
+    draw->AddLine(ImVec2(101*s, bottom + 20*s), ImVec2(101*s, bottom + 38*s), ImGui::GetColorU32(ImGuiCol_Separator));
+    ImGui::RenderTextEllipsis(draw, ImVec2(114*s, bottom + 21*s), ImVec2(width - 36*s, bottom + 42*s),
+                              width - 36*s, width - 36*s, source, nullptr, nullptr);
+    draw->AddLine(ImVec2(width - 22*s, bottom + 25*s), ImVec2(width - 18*s, bottom + 29*s), muted, 1.5f*s);
+    draw->AddLine(ImVec2(width - 18*s, bottom + 29*s), ImVec2(width - 22*s, bottom + 33*s), muted, 1.5f*s);
 }
 
 void MainWindow::setPlayState(bool _playing) {
