@@ -95,6 +95,12 @@ namespace sigid {
         // 9600 Bd on the AIS channels is specific enough on its own
         if (near(rs, 9600) && aisFreq(fHz)) { return make("AIS", "GMSK " + base, 0.9f, "ais_decoder"); }
         if (near(rs, 4800) && sondeBand(fHz) && f.fskLevels != 4) { return make("Radiosonde (RS41)", "GFSK " + base, 0.85f, "radiosonde_decoder"); }
+        // Other sondes by their rate. Biphase and Manchester codes can measure at the bit rate or twice it.
+        if (sondeBand(fHz) && f.fskLevels != 4) {
+            if (near(rs, 9600) || near(rs, 19200)) { return make("Radiosonde (M10/M20)", "2FSK " + base, 0.65f, "utility_decoder:m10"); }
+            if (near(rs, 2500) || near(rs, 5000)) { return make("Radiosonde (DFM)", "2FSK " + base, 0.65f, "utility_decoder:dfm"); }
+            if (near(rs, 1200)) { return make("Radiosonde (iMet)", "1200 Bd AFSK on FM, " + base, 0.6f, "utility_decoder:imet"); }
+        }
         if (f.fskLevels == 4) {
             if (near(rs, 4800)) { return make("DMR / P25", "4FSK " + base, 0.75f, "dmr_decoder"); }
             if (near(rs, 2400)) { return make("dPMR / NXDN", "4FSK " + base, 0.65f, "dmr_decoder"); }
@@ -197,6 +203,18 @@ namespace sigid {
             return make("406 MHz distress beacon", "carrier + 400 bit/s PM burst, " + bwS, 0.75f, "beacon406_decoder");
         }
 
+        // 868 MHz meters and home automation, by channel. Not when the signal is a chirp (LoRa shares the band).
+        if (!(f.chirpLinearity > 0.7f) && bw > 20000.0 && bw < 400000.0) {
+            if (std::abs(fHz - 868.95e6) < 60e3) {
+                return make("Wireless M-Bus meter", "2FSK, modes C/T (100 kchip/s), " + bwS, 0.75f, "utility_decoder:wmbus_ct");
+            }
+            if (std::abs(fHz - 868.42e6) < 40e3) { return make("Z-Wave", "2FSK, 9.6 or 40 kbit/s, " + bwS, 0.75f, "utility_decoder:zwave"); }
+            if (std::abs(fHz - 869.85e6) < 60e3) { return make("Z-Wave (R3)", "2FSK, 100 kbit/s, " + bwS, 0.7f, "utility_decoder:zwave_r3"); }
+            if (std::abs(fHz - 868.30e6) < 40e3 && bw < 200000.0) {
+                return make("Wireless M-Bus meter (mode S, likely)", "2FSK, 32.768 kchip/s, " + bwS, 0.55f, "utility_decoder:wmbus_s");
+            }
+        }
+
         // LoRa: linear chirps covering the whole bandwidth; the sweep rate gives the spreading factor
         if (f.chirpLinearity > 0.7f && f.chirpSpanHz > 0.5 * bw && std::abs(f.chirpRateHzPerS) > 0.0) {
             double span = f.chirpSpanHz / 0.96;   // the 2-98% range of a uniform sweep
@@ -234,7 +252,8 @@ namespace sigid {
 
         // Short-range devices (weather sensors, remotes, TPMS): OOK or FSK bursts in the ISM bands
         if (ismBand(fHz) && !(f.carrierRatio > 0.8f && bw < 800.0)) {
-            return make("ISM device (433/868 MHz)", "OOK/FSK bursts, " + bwS, 0.6f, "ism_decoder");
+            const char* what = std::abs(fHz - 433.92e6) < 150e3 ? "OOK/FSK bursts: weather sensors, TPMS, " : "OOK/FSK bursts, ";
+            return make("ISM device (433/868 MHz)", what + bwS, 0.6f, "ism_decoder");
         }
 
         // Narrow, unmodulated: on HF most likely Morse or PSK31, which the text decoder reads
@@ -378,6 +397,8 @@ namespace sigid {
         if (has("DSC") || has("ISS")) { return { FAM_NFM }; }
         if (has("VDL") || has("PSK31")) { return {}; }   // D8PSK / BPSK: not among the model's families
         if (has("RTTY")) { return { FAM_FSK2 }; }
+        if (has("iMet")) { return { FAM_NFM }; }
+        if (has("M-Bus") || has("Z-Wave")) { return { FAM_FSK2, FAM_GMSK }; }
         if (has("Olivia") || has("MFSK")) { return { FAM_FSK2, FAM_FSK4, FAM_GMSK }; }
         if (has("SSTV")) { return { FAM_SSB }; }
         if (has("ACARS") || has("AM")) { return { FAM_AM }; }

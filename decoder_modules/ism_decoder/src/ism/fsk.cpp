@@ -1,4 +1,5 @@
 #include "fsk.h"
+#include "tpms.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -78,9 +79,10 @@ namespace ism {
     }
 
     bool sliceFsk(const std::vector<float>& raw, FskBurst& out) {
-        // Light smoothing (20 us) and trimming of the ramp at each end
-        const int M = 5, trim = 16;
-        if ((int)raw.size() < 2 * trim + 100) { return false; }
+        // Light smoothing (20 us) and trimming of the ramp at each end: 64 us at the start, but only 24 us at the end,
+        // where some sensors (Kia TPMS) put the last bits of their CRC
+        const int M = 5, trim = 16, trimEnd = 6;
+        if ((int)raw.size() < trim + trimEnd + 100) { return false; }
         std::vector<float> f;
         double s = 0;
         for (size_t i = 0; i < raw.size(); i++) {
@@ -88,7 +90,7 @@ namespace ism {
             if (i >= (size_t)M) { s -= raw[i - M]; }
             if (i >= (size_t)M - 1) { f.push_back((float)(s / M)); }
         }
-        f = std::vector<float>(f.begin() + trim, f.end() - trim);
+        f = std::vector<float>(f.begin() + trim, f.end() - trimEnd);
         std::vector<float> sorted = f;
         std::sort(sorted.begin(), sorted.end());
         double lo = sorted[sorted.size() / 10], hi = sorted[sorted.size() * 9 / 10];
@@ -308,6 +310,7 @@ namespace ism {
                 }
             }
         }
+        if (out.empty()) { out = decodeTpms(burst); }
         return out;
     }
 }

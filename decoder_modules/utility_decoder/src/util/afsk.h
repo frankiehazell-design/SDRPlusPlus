@@ -8,7 +8,7 @@ namespace util {
     // Bits from audio: 1 = 1200 Hz (mark), 0 = 1800 Hz
     class Afsk1200 {
     public:
-        explicit Afsk1200(double rate);
+        explicit Afsk1200(double rate, double spaceHz = 1800.0);   // mark 1200 Hz; space 1800 (MDC) or 2200 (Bell 202)
         void reset();
         // Returns 0/1 when a bit is ready, -1 otherwise
         int push(float x);

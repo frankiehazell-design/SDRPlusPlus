@@ -450,6 +450,29 @@ int main(int argc, char** argv) {
                                     { 518.0e3, 300, "utility_decoder:navtex" }, { 60.0e3, 60, "utility_decoder:msf" },
                                     { 14.1060e6, 1000, "utility_decoder:olivia_32_1000" }, { 7.0460e6, 500, "utility_decoder:olivia_16_500" },
                                     { 14.2000e6, 2700, "" } };   // SSB segment: not sent to the Utility Decoder
+        // Meters, home automation and sondes (the sondes by symbol rate)
+        struct RCase {
+            double f, bw, rs;
+            const char* decoder;
+        };
+        std::vector<RCase> rcases = { { 868.95e6, 150e3, 0, "utility_decoder:wmbus_ct" }, { 868.42e6, 80e3, 0, "utility_decoder:zwave" },
+                                      { 869.85e6, 200e3, 0, "utility_decoder:zwave_r3" }, { 403.0e6, 20e3, 9600, "utility_decoder:m10" },
+                                      { 402.5e6, 12e3, 2500, "utility_decoder:dfm" },      { 403.4e6, 15e3, 1200, "utility_decoder:imet" },
+                                      { 404.1e6, 12e3, 4800, "radiosonde_decoder" },       { 433.92e6, 60e3, 0, "ism_decoder" } };
+        for (auto& c : rcases) {
+            sigid::Features f;
+            f.bandwidthHz = c.bw;
+            f.symbolRate = c.rs;
+            f.fskLevels = c.rs > 0 ? 2 : 0;
+            f.snrDb = 20;
+            f.envelopeCv = c.rs > 0 ? 0.05f : 0.3f;   // FSK: constant envelope
+            f.envelopeCvNoise = 0.1f;
+            f.carrierRatio = 0.1f;
+            auto r = sigid::classify(f, c.f);
+            bool ok = r.decoder == c.decoder;
+            printf("  %s %.4f MHz, %.0f Hz, %.0f Bd: %s -> %s\n", ok ? "ok  " : "FAIL", c.f / 1e6, c.bw, c.rs, r.label.c_str(), r.decoder.c_str());
+            if (!ok) { failures++; }
+        }
         for (auto& c : cases) {
             sigid::Features f;
             f.bandwidthHz = c.bw;

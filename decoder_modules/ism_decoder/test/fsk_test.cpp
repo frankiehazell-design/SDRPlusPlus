@@ -1,5 +1,6 @@
 // Tests for the FSK sensor decoder: synthetic transmissions of each supported format, plus a published
 // Fine Offset WH31E message as a reference vector.
+#include "ism/tpms.h"
 #include "ism/fsk.h"
 #include "ism/pulse.h"
 #include <algorithm>
@@ -177,6 +178,101 @@ static void testReference() {
     CHECK(decodeFskDevices(b).empty(), "corrupted WH31E rejected");
 }
 
+static void testTpms() {
+    auto lead = [](const char* tail) {
+        std::vector<uint8_t> p = bitsOf("10101010101010101010101010101010");
+        auto t = bitsOf(tail);
+        p.insert(p.end(), t.begin(), t.end());
+        return p;
+    };
+    auto withCrc = [](std::vector<uint8_t> b, int n, uint8_t poly, uint8_t init) {
+        b.push_back(crc8(b.data(), n, poly, init));
+        return b;
+    };
+    struct Case {
+        const char* name;
+        std::vector<uint8_t> bits;
+        double bitUs;
+        const char* model;
+        const char* id;
+        int kPa;
+        double tC;
+    };
+    std::vector<Case> cases;
+    {
+        // Citroen: XOR of bytes 1-9 is zero; pressure 1.364 kPa a step, temperature +50
+        std::vector<uint8_t> b = { 0x20, 0x8A, 0x3B, 0x4C, 0x5D, 0x01, 0xA8, 0x44, 0x63, 0 };
+        for (int i = 1; i < 9; i++) { b[9] ^= b[i]; }
+        cases.push_back({ "Citroen", tpmsManchester(lead("1010101010101001"), b), 52, "TPMS Citroen/Peugeot (VDO)", "...C5D", 229, 18 });
+    }
+    {
+        std::vector<uint8_t> b = withCrc({ 0x21, 0x11, 0x22, 0x33, 0x44, 0x02, 0xA0, 0x46, 0x10 }, 9, 0x07, 0xAA);
+        cases.push_back({ "Hyundai VDO", tpmsManchester(lead("1010101010101001"), b), 52, "TPMS Hyundai/Kia (VDO)", "...344", 220, 20 });
+    }
+    {
+        // Renault: 10-bit pressure in 0.75 kPa, temperature +30, ID little-endian in bytes 3-5
+        int raw = 300;   // 225 kPa
+        std::vector<uint8_t> b = withCrc({ (uint8_t)(0xC0 | (raw >> 8)), (uint8_t)raw, 45, 0x56, 0x34, 0x12, 0xFF, 0xFF }, 8, 0x07, 0x00);
+        cases.push_back({ "Renault", tpmsManchester(lead("1010101010101001"), b), 52, "TPMS Renault", "...456", 225, 15 });
+    }
+    {
+        // Ford: PSI x 4, temperature +56, sum checksum
+        std::vector<uint8_t> b = { 0xAB, 0xCD, 0xEF, 0x12, 132, 76, 0x02 };
+        uint8_t sum = 0;
+        for (uint8_t v : b) { sum = (uint8_t)(sum + v); }
+        b.push_back(sum);
+        cases.push_back({ "Ford", tpmsManchester(lead("1010101010101001"), b), 52, "TPMS Ford", "...F12", 228, 20 });
+    }
+    {
+        // Toyota: 32-bit ID, status bit, pressure (1/4 psi, -7), temperature +40, 7-bit status, inverted pressure
+        unsigned p1 = 160, t = 62;   // 33 psi, 22 C
+        std::vector<uint8_t> b = { 0x0F, 0xED, 0xCB, 0xA9, (uint8_t)(0x00 | (p1 >> 1)), (uint8_t)((p1 & 1) << 7 | (t >> 1)),
+                                   (uint8_t)((t & 1) << 7), (uint8_t)(p1 ^ 0xFF) };
+        b = withCrc(b, 8, 0x07, 0x80);
+        cases.push_back({ "Toyota", tpmsDiffManchester(lead("101010011110"), b, 72), 52, "TPMS Toyota (PMV-C210)", "...BA9", 228, 22 });
+    }
+    {
+        // BMW (HUF): Manchester with inverted bits; CRC-8 0x2F init 0xAA over all 11 bytes is zero
+        std::vector<uint8_t> b = withCrc({ 0x03, 0x23, 0xE1, 0x36, 0xA1, 94, 72, 0x01, 0x6B, 104 }, 10, 0x2F, 0xAA);
+        cases.push_back({ "BMW", tpmsManchester(lead("1010101001011001"), b, true), 25, "TPMS BMW (HUF)", "...6A1", 230, 20 });
+    }
+    {
+        // Kia: preamble ED 71, then 69 Manchester bits: F, pressure (psi x 5), temperature +50, 32-bit ID, 12 unknown,
+        // 5 bits of CRC-8 0x07 init 0x76 (a frame whose CRC ends in 000)
+        std::vector<uint8_t> b;
+        for (int d = 0; d < 4096; d++) {
+            uint8_t pr = 165, t = 70;   // 33 psi = 228 kPa, 20 C
+            uint32_t id = 0x1357ACE0;
+            b = { (uint8_t)(0xF0 | pr >> 4), (uint8_t)(pr << 4 | t >> 4), (uint8_t)(t << 4 | id >> 28), (uint8_t)(id >> 20), (uint8_t)(id >> 12),
+                  (uint8_t)(id >> 4), (uint8_t)((id & 0xF) << 4 | d >> 8), (uint8_t)d };
+            uint8_t c = crc8(b.data(), 8, 0x07, 0x76);
+            if ((c & 7) == 0) {
+                b.push_back(c);
+                break;
+            }
+        }
+        auto bits = tpmsManchester(lead("1110110101110001"), b);
+        bits.resize(bits.size() - 6);   // 69 bits sent, not 72
+        cases.push_back({ "Kia", bits, 50, "TPMS Kia/Hyundai", "...CE0", 228, 20 });
+    }
+    for (const auto& c : cases) {
+        auto r = decode(signal(c.bits, c.bitUs, 30000, 20));
+        bool ok = r.readings.size() == 1 && r.readings[0].model == c.model && r.readings[0].id == c.id && near(r.readings[0].tempC, c.tC, 0.5) &&
+                  r.readings[0].extra.find(std::to_string(c.kPa) + " kPa") == 0;
+        CHECK(ok, "%s: %zu bursts, %zu readings%s", c.name, r.bursts.size(), r.readings.size(),
+              r.readings.empty() ? "" : (": " + r.readings[0].model + " " + r.readings[0].id + " " + r.readings[0].extra + " " +
+                                         std::to_string(r.readings[0].tempC)).c_str());
+        if (ok) { printf("  ok %s: %s %s, %s, %.0f C\n", c.name, r.readings[0].model.c_str(), r.readings[0].id.c_str(), r.readings[0].extra.c_str(), r.readings[0].tempC); }
+    }
+    // A corrupted Renault frame must not decode
+    {
+        std::vector<uint8_t> b = withCrc({ 0xC1, 0x2C, 45, 0x56, 0x34, 0x12, 0xFF, 0xFF }, 8, 0x07, 0x00);
+        b[2] ^= 0x10;
+        auto r = decode(signal(tpmsManchester(lead("1010101010101001"), b), 52, 30000, 20));
+        CHECK(r.readings.empty(), "corrupted TPMS frame rejected");
+    }
+}
+
 static void testDevices() {
     struct Case {
         const char* name;
@@ -289,6 +385,8 @@ int main(int argc, char** argv) {
     testReference();
     printf("devices\n");
     testDevices();
+    printf("tyre pressure sensors\n");
+    testTpms();
     printf("noise\n");
     testNoiseAndOok();
     printf("sensitivity\n");

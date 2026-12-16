@@ -8,6 +8,9 @@
 #include "olivia.h"
 #include "mfsk.h"
 #include "hell.h"
+#include "wmbus.h"
+#include "zwave.h"
+#include "sondes.h"
 
 namespace util {
     template <class M>
@@ -74,6 +77,26 @@ namespace util {
               []() -> std::unique_ptr<Mode> { return std::make_unique<MfskMode>(31.25); } },
             { "hell", "Feld Hell", "Amateur digital", HellMode::IQ_RATE, 300, {},
               "Text sent as a picture. Each stretch is saved as utility/hell_*.png to read by eye.", mk<HellMode> },
+            { "wmbus_ct", "Wireless M-Bus (modes C, T)", "Meters and sensors", 800000, 200000, { { "868.95 MHz", 868.95e6 } },
+              "Water, heat and gas meters. Shows the maker, the meter type and its version only: not its ID or readings.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<WmbusMode>(false); } },
+            { "wmbus_s", "Wireless M-Bus (mode S)", "Meters and sensors", 327680, 120000, { { "868.30 MHz", 868.30e6 } },
+              "Mode S meters (32.768 kchip/s Manchester). Maker, type and version only.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<WmbusMode>(true); } },
+            { "zwave", "Z-Wave (R1, R2)", "Meters and sensors", 400000, 120000, { { "868.42 MHz (Europe)", 868.42e6 } },
+              "Home automation. Shows which node talks to which and the command class; the network ID is shortened.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<ZwaveMode>(false); } },
+            { "zwave_r3", "Z-Wave (R3, 100 kbit/s)", "Meters and sensors", 800000, 200000, { { "869.85 MHz (Europe)", 869.85e6 } },
+              "Z-Wave at 100 kbit/s.", []() -> std::unique_ptr<Mode> { return std::make_unique<ZwaveMode>(true); } },
+            { "m10", "Radiosonde M10", "Radiosondes", 96000, 40000, { { "403.00 MHz", 403.0e6 }, { "404.80 MHz", 404.8e6 } },
+              "Meteomodem M10 (9600 Bd). Shows the serial number and position; RS41 sondes go to the Radiosonde Decoder.",
+              []() -> std::unique_ptr<Mode> { return std::make_unique<MxxMode>(false); } },
+            { "m20", "Radiosonde M20", "Radiosondes", 96000, 40000, { { "403.00 MHz", 403.0e6 }, { "404.80 MHz", 404.8e6 } },
+              "Meteomodem M20 (9600 Bd).", []() -> std::unique_ptr<Mode> { return std::make_unique<MxxMode>(true); } },
+            { "dfm", "Radiosonde DFM", "Radiosondes", 50000, 15000, { { "402.50 MHz", 402.5e6 }, { "403.50 MHz", 403.5e6 } },
+              "Graw DFM-06/09/17 (2500 Bd Manchester, Hamming coded).", []() -> std::unique_ptr<Mode> { return std::make_unique<DfmMode>(); } },
+            { "imet", "Radiosonde iMet", "Radiosondes", 48000, 20000, { { "403.00 MHz", 403.0e6 } },
+              "InterMet iMet-1/iMet-4 (1200 Bd Bell 202 tones over FM).", []() -> std::unique_ptr<Mode> { return std::make_unique<ImetMode>(); } },
         };
         return m;
     }

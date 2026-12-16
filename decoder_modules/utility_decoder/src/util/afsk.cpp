@@ -4,11 +4,11 @@
 namespace util {
     // ---- AFSK 1200 -------------------------------------------------------------------------------------
 
-    Afsk1200::Afsk1200(double rate) : rate(rate) {
+    Afsk1200::Afsk1200(double rate, double spaceHz) : rate(rate) {
         sps = rate / 1200.0;
         n = (int)std::lround(sps);
         stm = std::polar(1.0, -2 * PI * 1200.0 / rate);
-        sts = std::polar(1.0, -2 * PI * 1800.0 / rate);
+        sts = std::polar(1.0, -2 * PI * spaceHz / rate);
         reset();
     }
 

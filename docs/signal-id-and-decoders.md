@@ -237,6 +237,7 @@ HackRF IQ --> FFT (shared with waterfall) --> channel detector --> per-channel V
 ### Gap-filling update (December 2026)
 
 - **NXDN call IDs.** `dmr_decoder/src/dmr/nxdn.cpp` adds the NXDN channel coding: PN9 descrambling, the K=5 rate-1/2 convolutional code (generators 0x19/0x17, four tail bits) with a hard-decision Viterbi, the SACCH (12/10 puncture, 5x12 interleave, CRC-6) and FACCH1 (4/3 puncture, 9x16 interleave, CRC-12) paths, and the layer-3 VCALL/TX_REL messages. Traffic-channel frames now report source and destination unit IDs, group or private, emergency and cipher type (scrambler/DES/AES flagged, never decrypted). A call heard only in the SACCH superframe (late entry) is believed once two superframes agree, because CRC-6 alone passes about 1 random segment in 64. Interleaver tables, polynomials and CRC registers follow the open DSD-FME decoder; they are checked only against our own encoder so far, not a real NXDN radio.
+- **Tyre-pressure sensors (TPMS).** `ism_decoder/src/ism/tpms.cpp` tries FSK bursts that no weather-sensor format claims: Citroen/Peugeot, Hyundai/Kia (VDO), Renault, Ford, Toyota, BMW/Audi and Kia, from rtl_433's layouts and checks. The sensor ID is shortened to its last 3 hex digits; it shows the make and the pressure. Tests use generated frames for each make, plus a corrupted one that must be dropped.
 - **FSK sensors.** `ism_decoder/src/ism/fsk.cpp` runs beside the OOK detector: power-gated bursts, FM discriminator, tone slicing at the 10/90% points, bit period from the shortest common run, then the `AA..2DD4` sync. Formats: Fine Offset WH31E/WH31B (CRC-8 0x31 + sum; checked against a published message), LaCrosse TX29/TX35 IT+ (layout from memory: unverified), Bresser 5-in-1 (inverted copy) and 6-in-1 (LFSR-16 digest + sum). Tests: 20/20 WH31E at 9 dB, 10/20 at 6 dB, no readings from noise or OOK carriers.
 - **RS41 weather data.** `radiosonde_decoder/src/sonde/ptu.cpp` collects the 51 calibration fragments (CRC-checked), then turns the PTU counts into temperature (reference-resistor ratio and calibration polynomial), humidity (capacitance, pressure and sensor-temperature corrections, Hyland-Wexler saturation ratio) and pressure (RS41-SGP sensor, otherwise the standard atmosphere at the GPS altitude, labelled as estimated). Formulas follow the open rs1729 decoder; the test uses synthetic calibration, so real-sonde accuracy is still to be confirmed.
 - **APT calibration and false colour.** The decoder finds the 128-line telemetry frame (wedges 1-9 correlated against the staircase), maps each channel through the wedge staircase (piecewise linear, removes detector non-linearity), names the AVHRR channel from wedge 16, and offers a "False colour (A + B)" view and colour PNG. Test: calibration error 0.0005 directly and 0.004 through the radio path.
@@ -678,6 +679,11 @@ All modes have tests in `decoder_modules/utility_decoder/test/util_test.cpp`, us
 | Olivia, Contestia | text | 32/1000, 16/500, 8/500, 8/250; finds up to +-2 tones of mistuning |
 | MFSK16, MFSK32 | text | follows the timing and offset with the best Viterbi fit |
 | Feld Hell | a picture of the text | read by eye; saved as `utility/hell_*.png` |
+| Wireless M-Bus (C/T, S) | maker, meter type, version | no meter ID or readings; 868.95 / 868.30 MHz; CRC-checked |
+| Z-Wave (R1/R2, R3) | which node sends to which, command class | network ID cut to 2 hex digits; no values; 868.42 / 869.85 MHz |
+| Radiosondes M10, M20 | serial number, position, height | 9600 Bd biphase; checksum from rs1729's decoder |
+| Radiosonde DFM | position, height, time | 2500 Bd Manchester, Hamming (8,4) corrects one bit per word |
+| Radiosonde iMet | position, height, satellites, time | 1200 Bd Bell 202 tones over FM, CRC-16 |
 
 The identifier names these by place and shape:
 - FT8, FT4 and WSPR come from the standard dial frequencies (signal 0.1-3.1 kHz above the dial).
@@ -685,6 +691,9 @@ The identifier names these by place and shape:
 - Olivia comes from about 1 kHz or 500 Hz of steady tones in an HF data segment (a guess, under 0.5 confidence).
 - In FM audio, it looks for DTMF pairs, selcall tones and 1200 Bd AFSK.
 - ILS, glideslope and 121.5/243 MHz go by frequency.
+- Wireless M-Bus and Z-Wave go by their 868 MHz channels.
+- In 400-406 MHz, sondes go by symbol rate: 4800 Bd RS41 (Radiosonde Decoder), 9600 Bd M10/M20, 2500 Bd DFM, 1200 Bd iMet.
+- Around 433.92 MHz, bursts go to the ISM Decoder, which now also reads tyre-pressure sensors (below).
 
 Hell and MFSK16 have no automatic rule: their rates are below what the analysis can measure. Choose them by hand.
 

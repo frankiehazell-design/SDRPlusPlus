@@ -10,6 +10,9 @@
 #include "util/olivia.h"
 #include "util/mfsk.h"
 #include "util/hell.h"
+#include "util/wmbus.h"
+#include "util/zwave.h"
+#include "util/sondes.h"
 extern "C" {
 #include "ft8lib/message.h"
 #include "ft8lib/encode.h"
@@ -586,6 +589,202 @@ int main() {
         for (auto& v : nz) { v = cf((float)(0.05 * g(rng)), (float)(0.05 * g(rng))); }
         auto ev2 = run(m2, nz);
         check(ev2.empty(), "Feld Hell: 30 s of noise saves nothing (" + std::to_string(ev2.size()) + ")");
+    }
+
+    printf("Wireless M-Bus\n");
+    {
+        // Kamstrup water meter, ID 12345678 (BCD, never shown), version 0x1B, type 7
+        std::vector<uint8_t> blk1 = { 0, 0x44, 0x2D, 0x2C, 0x78, 0x56, 0x34, 0x12, 0x1B, 0x07 };
+        std::vector<uint8_t> data(30);
+        for (size_t i = 0; i < data.size(); i++) { data[i] = (uint8_t)(0x70 + i * 3); }
+        auto fa = wmbus::frameA(blk1, data);
+        // Format B: L counts everything after itself, one CRC at the end
+        std::vector<uint8_t> fb = blk1;
+        fb.insert(fb.end(), data.begin(), data.end());
+        fb[0] = (uint8_t)(fb.size() + 1);
+        uint16_t c = wmbus::crc(fb.data(), (int)fb.size());
+        fb.push_back((uint8_t)(c >> 8));
+        fb.push_back((uint8_t)c);
+        struct Case {
+            const char* name;
+            std::vector<uint8_t> chips;
+            bool modeS;
+            const char* mode;
+        };
+        std::vector<Case> cases = { { "mode C, format A", wmbus::chipsC(fa, false), false, "mode C, format A" },
+                                    { "mode C, format B", wmbus::chipsC(fb, true), false, "mode C, format B" },
+                                    { "mode T", wmbus::chipsT(fa), false, "mode T" },
+                                    { "mode S", wmbus::chipsS(fa), true, "mode S" } };
+        auto bad = fa;
+        bad[15] ^= 1;
+        cases.push_back({ "corrupted (mode T)", wmbus::chipsT(bad), false, "" });
+        for (auto& cs : cases) {
+            WmbusMode m(cs.modeS);
+            double rate = m.iqRate(), chipRate = cs.modeS ? 32768.0 : 100000.0, dev = 50000.0;
+            std::vector<cf> iq((size_t)(rate * 0.01));
+            std::normal_distribution<double> g(0.0, 1.0);
+            double ph = 0;
+            size_t at = iq.size();
+            iq.resize(iq.size() + (size_t)(cs.chips.size() * rate / chipRate) + (size_t)(rate * 0.01));
+            for (size_t i = 0; i < (size_t)(cs.chips.size() * rate / chipRate); i++) {
+                int chip = cs.chips[(size_t)(i * chipRate / rate)];
+                ph += 2 * PI * (20000.0 + (chip ? dev : -dev)) / rate;
+                iq[at + i] = cf((float)std::cos(ph), (float)std::sin(ph));
+            }
+            for (auto& v : iq) { v += cf((float)(0.15 * g(rng)), (float)(0.15 * g(rng))); }
+            auto ev = run(m, iq);
+            std::string got;
+            for (auto& e : ev) { got += "[" + e.summary + " | " + e.detail + "] "; }
+            bool ok = *cs.mode ? (ev.size() == 1 && ev[0].summary == "Kamstrup (KAM) water meter" && ev[0].detail.find(cs.mode) == 0 &&
+                                  got.find("12345678") == std::string::npos)
+                               : ev.empty();
+            check(ok, std::string(cs.name) + ": " + got);
+        }
+    }
+
+    printf("Z-Wave\n");
+    for (int rc : { 1, 2, 3 }) {
+        bool r3 = rc == 3;
+        auto f = zwave::frame(0xC0FFEE42, 5, 1, 1, { 0x25, 0x03, 0xFF }, r3);   // node 5 to node 1: Switch Binary report
+        auto chips = zwave::chips(f, rc);
+        ZwaveMode m(r3);
+        double rate = m.iqRate(), chipRate = rc == 1 ? 19200.0 : rc == 2 ? 40000.0 : 100000.0, dev = rc == 3 ? 29000.0 : 20000.0;
+        std::vector<cf> iq((size_t)(rate * 0.01));
+        size_t at = iq.size(), len = (size_t)(chips.size() * rate / chipRate);
+        iq.resize(at + len + (size_t)(rate * 0.01));
+        double ph = 0;
+        for (size_t i = 0; i < len; i++) {
+            ph += 2 * PI * (-15000.0 + (chips[(size_t)(i * chipRate / rate)] ? dev : -dev)) / rate;
+            iq[at + i] = cf((float)std::cos(ph), (float)std::sin(ph));
+        }
+        std::normal_distribution<double> g(0.0, 1.0);
+        for (auto& v : iq) { v += cf((float)(0.15 * g(rng)), (float)(0.15 * g(rng))); }
+        auto ev = run(m, iq);
+        std::string got;
+        for (auto& e : ev) { got += "[" + e.summary + " | " + e.detail + "] "; }
+        check(ev.size() == 1 && ev[0].summary == "node 5 to node 1: Switch Binary" && ev[0].detail.find(fmt("R%d", rc)) == 0 &&
+                  ev[0].detail.find("...42") != std::string::npos && got.find("C0FFEE") == std::string::npos,
+              fmt("R%d: ", rc) + got);
+    }
+
+    printf("Radiosondes (M10, M20, DFM, iMet)\n");
+    {
+        std::normal_distribution<double> g(0.0, 1.0);
+        // FM-modulate NRZ symbols
+        auto fsk = [&](const std::vector<uint8_t>& sym, double rate, double symRate, double dev, double noise) {
+            std::vector<cf> iq((size_t)(rate * 0.05));
+            double ph = 0;
+            size_t len = (size_t)(sym.size() * rate / symRate);
+            for (size_t i = 0; i < len; i++) {
+                ph += 2 * PI * (3000.0 + (sym[(size_t)(i * symRate / rate)] ? dev : -dev)) / rate;
+                iq.push_back(cf((float)std::cos(ph), (float)std::sin(ph)));
+            }
+            iq.resize(iq.size() + (size_t)(rate * 0.05));
+            for (auto& v : iq) { v += cf((float)(noise * g(rng)), (float)(noise * g(rng))); }
+            return iq;
+        };
+        auto be32 = [](std::vector<uint8_t>& f, int at, int32_t v) {
+            for (int i = 0; i < 4; i++) { f[at + i] = (uint8_t)(v >> (24 - 8 * i)); }
+        };
+        // M10: frame of 0x65 bytes
+        {
+            std::vector<uint8_t> f(0x65, 0);
+            f[0] = 0x64;
+            f[1] = 0x9F;
+            const double B60B60 = (double)(1 << 30) / 90.0;
+            be32(f, 0x0E, (int32_t)std::lround(51.47120 * B60B60));
+            be32(f, 0x12, (int32_t)std::lround(-0.45360 * B60B60));
+            be32(f, 0x16, 12345678);   // 12345.678 m
+            f[0x5D] = 0x03;
+            f[0x5F] = 0x92;
+            f[0x60] = 0x39;
+            f[0x61] = 0x30;
+            uint16_t cs = sonde::checkM10(f.data(), 0x63);
+            f[0x63] = (uint8_t)(cs >> 8);
+            f[0x64] = (uint8_t)cs;
+            auto sym = sonde::mxxSymbols(f);
+            MxxMode m(false);
+            auto ev = run(m, fsk(sym, 96000.0, 19230.0, 4800.0, 0.2));
+            std::string got;
+            for (auto& e : ev) { got += "[" + e.summary + " | " + e.detail + "] "; }
+            check(ev.size() == 1 && ev[0].summary.find("M10 ") == 0 && ev[0].detail == "51.47120, -0.45360, 12346 m", "M10: " + got);
+            // A corrupted copy fails the checksum
+            f[0x20] ^= 0x10;
+            MxxMode m2(false);
+            check(run(m2, fsk(sonde::mxxSymbols(f), 96000.0, 19230.0, 4800.0, 0.2)).empty(), "M10 corrupted: nothing");
+        }
+        // M20: 0x46 bytes
+        {
+            std::vector<uint8_t> f(0x46, 0);
+            f[0] = 0x45;
+            f[1] = 0x20;
+            be32(f, 0x1C, 51471200);
+            be32(f, 0x20, -453600);
+            f[0x08] = 0x12;   // 0x12D687 = 1234567 -> 12345.67 m
+            f[0x09] = 0xD6;
+            f[0x0A] = 0x87;
+            f[0x12] = 0x55;
+            f[0x13] = 0x24;
+            f[0x14] = 0x01;
+            uint16_t cs = sonde::checkM10(f.data(), 0x44);
+            f[0x44] = (uint8_t)(cs >> 8);
+            f[0x45] = (uint8_t)cs;
+            MxxMode m(true);
+            auto ev = run(m, fsk(sonde::mxxSymbols(f), 96000.0, 19200.0, 4800.0, 0.2));
+            std::string got;
+            for (auto& e : ev) { got += "[" + e.summary + " | " + e.detail + "] "; }
+            check(ev.size() == 1 && ev[0].summary.find("M20 ") == 0 && ev[0].detail == "51.47120, -0.45360, 12346 m", "M20: " + got);
+        }
+        // DFM: frames carrying blocks 0..8 two at a time (position mode 2: lat 2, lon 3, alt 4)
+        {
+            std::vector<std::vector<uint8_t>> blocks;
+            blocks.push_back(sonde::dfmBlock(0, 0x00000200u, 0));   // mode 2
+            blocks.push_back(sonde::dfmBlock(1, 0, 0));
+            blocks.push_back(sonde::dfmBlock(2, (uint32_t)514712000, 0));
+            blocks.push_back(sonde::dfmBlock(3, (uint32_t)(int32_t)-4536000, 0));
+            blocks.push_back(sonde::dfmBlock(4, 1234567u, 0));   // 12345.67 m
+            blocks.push_back(sonde::dfmBlock(5, 0, 0));
+            blocks.push_back(sonde::dfmBlock(6, 0, 0));
+            blocks.push_back(sonde::dfmBlock(7, 0, 0));
+            uint32_t date = (2026u << 20) | (12u << 16) | (16u << 11) | (13u << 6) | 45u;
+            blocks.push_back(sonde::dfmBlock(8, date, 0x0900));
+            blocks.push_back(sonde::dfmBlock(0, 0x00000200u, 0));
+            std::vector<uint8_t> sym;
+            std::vector<uint8_t> conf(7, 0);
+            for (size_t i = 0; i + 1 < blocks.size(); i += 2) {
+                auto s = sonde::dfmSymbols(conf, blocks[i], blocks[i + 1]);
+                // one symbol error per frame, which the Hamming code corrects
+                s[100 + 2 * i] ^= 1;
+                s[101 + 2 * i] ^= 1;
+                sym.insert(sym.end(), s.begin(), s.end());
+            }
+            DfmMode m;
+            auto ev = run(m, fsk(sym, 50000.0, 5000.0, 2000.0, 0.2));
+            std::string got;
+            for (auto& e : ev) { got += "[" + e.summary + " | " + e.detail + "] "; }
+            check(ev.size() == 1 && ev[0].detail == "51.47120, -0.45360, 12346 m at 2026-12-16 13:45 UTC", "DFM: " + got);
+        }
+        // iMet: Bell 202 AFSK over FM
+        {
+            auto pkt = sonde::imetGps(51.4712f, -0.4536f, 12345, 9, 13, 45, 30);
+            std::vector<uint8_t> bytes(10, 0xFF);   // idle
+            bytes.insert(bytes.end(), pkt.begin(), pkt.end());
+            auto bits = sonde::uartBits(bytes);
+            for (int i = 0; i < 20; i++) { bits.insert(bits.begin(), 1); }
+            double rate = 48000.0, ph = 0, aph = 0;
+            std::vector<cf> iq;
+            for (size_t i = 0; i < (size_t)(bits.size() * rate / 1200.0); i++) {
+                double tone = bits[(size_t)(i * 1200.0 / rate)] ? 1200.0 : 2200.0;
+                aph += 2 * PI * tone / rate;
+                ph += 2 * PI * 3000.0 * std::sin(aph) / rate;
+                iq.push_back(cf((float)std::cos(ph), (float)std::sin(ph)) + cf((float)(0.2 * g(rng)), (float)(0.2 * g(rng))));
+            }
+            ImetMode m;
+            auto ev = run(m, iq);
+            std::string got;
+            for (auto& e : ev) { got += "[" + e.summary + " | " + e.detail + "] "; }
+            check(ev.size() == 1 && ev[0].detail == "51.47120, -0.45360, 12345 m, 9 satellites, 13:45:30", "iMet: " + got);
+        }
     }
 
     printf("\n%s\n", failures ? (std::to_string(failures) + " FAILED").c_str() : "All checks passed");
